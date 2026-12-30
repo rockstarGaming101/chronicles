@@ -108,6 +108,8 @@ public class MainActivity extends Activity {
 
             webView = new WebView(this);
             webView.setBackgroundColor(BACKGROUND_COLOR);
+            webView.setFocusable(true);
+            webView.setFocusableInTouchMode(true);
             webView.setVerticalScrollBarEnabled(false);
             webView.setHorizontalScrollBarEnabled(false);
             webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -264,6 +266,11 @@ public class MainActivity extends Activity {
         settings.setLoadWithOverviewMode(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setDefaultTextEncodingName("UTF-8");
+        try {
+            settings.setOffscreenPreRaster(true);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not enable offscreen pre-raster", t);
+        }
     }
 
     @Override
@@ -296,7 +303,6 @@ public class MainActivity extends Activity {
         if (webView != null) {
             try {
                 webView.onPause();
-                webView.pauseTimers();
             } catch (Throwable t) {
                 Log.w(TAG, "Could not pause WebView", t);
             }

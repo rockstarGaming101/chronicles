@@ -9,6 +9,7 @@ import {
   Pause,
   Volume2,
   VolumeX,
+  Music,
   RotateCcw,
   Coins,
   Sparkles,
@@ -119,7 +120,7 @@ import {
   usurpOrCreateDeJureTitle,
 } from './engine/simulation';
 import { GameState, MapMode } from './types/game';
-import { gameAudio } from './utils/audio';
+import { gameAudio, UiClickVariant } from './utils/audio';
 import {
   SaveSlotId,
   deleteSaveSlot,
@@ -158,6 +159,7 @@ export default function App() {
   const [inspectedCharId, setInspectedCharId] = useState<string | null>(null);
   const [focusedDipRulerId, setFocusedDipRulerId] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(false);
+  const [musicEnabled, setMusicEnabled] = useState<boolean>(() => gameAudio.isMusicEnabled());
   const [showCheats, setShowCheats] = useState<boolean>(false);
   const [isPageVisible, setIsPageVisible] = useState<boolean>(
     typeof document === 'undefined' ? true : !document.hidden
@@ -182,9 +184,94 @@ export default function App() {
     }
   };
 
-  // Migrate legacy save & refresh slot metadata on boot
+  // Migrate legacy save & refresh slot metadata on boot; unlock medieval music on first user tap
+  // and provide subtle, non-fatiguing medieval click feedback for every UI control.
   useEffect(() => {
     refreshSaveSlots();
+    const unlockOnce = () => {
+      gameAudio.unlock();
+      window.removeEventListener('pointerdown', unlockOnce);
+    };
+
+    const onGlobalUiClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || typeof target.closest !== 'function') return;
+      const el = target.closest(
+        'button, a, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], select, summary'
+      ) as HTMLElement | null;
+      if (!el) return;
+      if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return;
+
+      const explicit = el.getAttribute('data-ui-sfx');
+      if (explicit === 'none') return;
+
+      gameAudio.unlock();
+
+      if (
+        explicit === 'button' ||
+        explicit === 'tab' ||
+        explicit === 'close' ||
+        explicit === 'toggle' ||
+        explicit === 'confirm'
+      ) {
+        gameAudio.playUiClick(explicit as UiClickVariant);
+        return;
+      }
+
+      const role = el.getAttribute('role');
+      const ariaPressed = el.getAttribute('aria-pressed');
+      const ariaChecked = el.getAttribute('aria-checked');
+      const rawLabel = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${(el.textContent || '').trim().slice(0, 48)}`
+        .trim()
+        .toLowerCase();
+
+      if (role === 'tab' || el.closest('nav')) {
+        gameAudio.playUiClick('tab');
+        return;
+      }
+
+      if (
+        role === 'switch' ||
+        ariaPressed !== null ||
+        ariaChecked !== null ||
+        el.tagName === 'SELECT' ||
+        /\b(pause|resume|mute|unmute|music|speed|sound|toggle|filter)\b/.test(rawLabel)
+      ) {
+        const isActive =
+          ariaPressed === 'true'
+            ? false
+            : ariaChecked === 'true'
+            ? false
+            : ariaPressed === 'false' || ariaChecked === 'false'
+            ? true
+            : undefined;
+        gameAudio.playUiClick('toggle', isActive);
+        return;
+      }
+
+      if (
+        rawLabel === 'x' ||
+        rawLabel === '×' ||
+        /\b(close|cancel|back|dismiss|return|skip|done|decline|refuse|leave)\b/.test(rawLabel)
+      ) {
+        gameAudio.playUiClick('close');
+        return;
+      }
+
+      if (/\b(play|begin|start|continue|new game|load|save|confirm|accept|seal|decree|claim|choose|select)\b/.test(rawLabel)) {
+        gameAudio.playUiClick('confirm');
+        return;
+      }
+
+      gameAudio.playUiClick('button');
+    };
+
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    document.addEventListener('click', onGlobalUiClick, false);
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      document.removeEventListener('click', onGlobalUiClick, false);
+    };
   }, []);
 
   // Pause simulation & audio immediately when mobile browser/tab goes to background, and flush save
@@ -225,6 +312,19 @@ export default function App() {
       (w) => w.attackerId === gameState.playerId || w.defenderId === gameState.playerId
     ).length;
   }, [gameState?.wars, gameState?.playerId]);
+
+  // Dynamic medieval soundtrack mood (Menu -> Peace Court -> War March -> Winter/Westeros)
+  useEffect(() => {
+    if (!gameState) {
+      gameAudio.setMusicMood(screenPhase === 'intro' ? 'winter' : 'menu');
+    } else if (activeWarsCount > 0) {
+      gameAudio.setMusicMood('war');
+    } else if (gameState.eraId === 'agot') {
+      gameAudio.setMusicMood('winter');
+    } else {
+      gameAudio.setMusicMood('peace');
+    }
+  }, [gameState?.eraId, activeWarsCount, screenPhase, Boolean(gameState)]);
 
   // Prevent utility modals from stacking underneath or overlapping urgent event / game-over dialogs
   const hasPendingEvent = Boolean(gameState && gameState.pendingEvents.length > 0);
@@ -369,6 +469,16 @@ export default function App() {
     }
   };
 
+  const toggleMusic = () => {
+    const next = !musicEnabled;
+    setMusicEnabled(next);
+    gameAudio.setMusicEnabled(next);
+    if (next && !muted) {
+      gameAudio.unlock();
+      gameAudio.playParchmentTap();
+    }
+  };
+
   const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
     { id: 'map', label: 'Map', icon: MapIcon },
     { id: 'dynasty', label: 'Dynasty', icon: Crown },
@@ -462,10 +572,21 @@ export default function App() {
           </button>
 
           <button
+            onClick={toggleMusic}
+            className={`flex w-8 h-8 sm:w-9 sm:h-9 items-center justify-center rounded-lg bg-[#2C1E14] hover:bg-[#3A271B] cursor-pointer ${
+              musicEnabled && !muted ? 'text-[#DFBE6F]' : 'text-[#7A6852]'
+            }`}
+            aria-label={musicEnabled ? 'Mute Background Music' : 'Enable Background Music'}
+            title={musicEnabled ? 'Medieval Music On' : 'Medieval Music Off'}
+          >
+            <Music className="w-3.5 h-3.5" />
+          </button>
+
+          <button
             onClick={toggleMute}
             className="flex w-8 h-8 sm:w-9 sm:h-9 items-center justify-center rounded-lg bg-[#2C1E14] hover:bg-[#3A271B] text-[#CBB794] cursor-pointer"
-            aria-label={muted ? 'Unmute Sound Effects' : 'Mute Sound Effects'}
-            title={muted ? 'Sound Effects Muted' : 'Sound Effects On'}
+            aria-label={muted ? 'Unmute All Audio' : 'Mute All Audio'}
+            title={muted ? 'All Audio Muted' : 'All Audio On'}
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>

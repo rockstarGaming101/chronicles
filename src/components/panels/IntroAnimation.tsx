@@ -299,9 +299,9 @@ export const IntroAnimation: React.FC<IntroAnimationProps> = ({ onComplete }) =>
         rafId = window.requestAnimationFrame(renderFrame);
         return;
       }
-      // Cap intro canvas redraws around ~30fps so 90Hz/120Hz phones stay cool and save battery
+      // Smooth ~60fps cap on high-refresh phones without dropping to choppy 30fps
       const rawDt = now - lastFrameMs;
-      if (rawDt < 30 && elapsedMs > 0) {
+      if (rawDt < 15 && elapsedMs > 0) {
         rafId = window.requestAnimationFrame(renderFrame);
         return;
       }
@@ -570,6 +570,7 @@ export const IntroAnimation: React.FC<IntroAnimationProps> = ({ onComplete }) =>
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            gameAudio.playUiClick('close');
             finishIntro();
           }}
           className="px-3.5 py-2 rounded-xl bg-[#1A110B]/92 hover:bg-[#312014] border border-[#DFBE6F] text-[#FBF4E2] text-xs font-semibold flex items-center gap-1.5 shadow-xl cursor-pointer transition-colors"

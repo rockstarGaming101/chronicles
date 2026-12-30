@@ -13,6 +13,11 @@
     color: #26190F;
     overscroll-behavior: none;
     -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  button, a, [role="button"], select, input {
+    touch-action: manipulation;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -42,7 +47,7 @@
 .parchment-card {
   background-color: #FBF4E2;
   border: 1px solid #C6A972;
-  box-shadow: 0 2px 6px rgba(34, 21, 11, 0.14), inset 0 0 18px rgba(196, 154, 72, 0.12);
+  box-shadow: 0 1px 4px rgba(34, 21, 11, 0.16);
 }
 
 .vellum-dark-bar {

@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { geoPath, geoGraticule10 } from 'd3-geo';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
-import landAtlasRaw from 'world-atlas/land-50m.json';
+import landAtlasRaw from 'world-atlas/land-110m.json';
 import {
   ZoomIn,
   ZoomOut,
@@ -224,6 +224,18 @@ const RICH_PALETTE = [
   '#2E6E8A', '#AD5E2A', '#60529E', '#9C7B28', '#348262', '#BA3E3E',
 ];
 
+const WORLD_W = 1000;
+const WORLD_H = 620;
+const WORLD_CX = 500;
+const WORLD_CY = 310;
+const CACHE_SCALE = 1.6;
+const CACHE_W = Math.round(WORLD_W * CACHE_SCALE); // 1600
+const CACHE_H = Math.round(WORLD_H * CACHE_SCALE); // 992
+const RAD_LINES = [0, 22.5, 45, 67.5, 90, 112.5, 135, 157.5].map((deg) => {
+  const rad = (deg * Math.PI) / 180;
+  return { dx: Math.cos(rad) * 750, dy: Math.sin(rad) * 750 };
+});
+
 function hashColor(key: string): string {
   let hash = 2166136261;
   for (let i = 0; i < key.length; i++) {
@@ -233,7 +245,6 @@ function hashColor(key: string): string {
   return RICH_PALETTE[(hash >>> 0) % RICH_PALETTE.length];
 }
 
-// Shift hue/brightness distinctly for individual county views vs subtle inner shading
 function adjustHex(hex: string, key: string, strength: number): string {
   let hash = 0;
   for (let i = 0; i < key.length; i++) {
@@ -250,22 +261,122 @@ function adjustHex(hex: string, key: string, strength: number): string {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+interface BBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function computePathBBox(pathD: string): BBox {
+  const nums = pathD.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || nums.length < 2) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    const x = parseFloat(nums[i]);
+    const y = parseFloat(nums[i + 1]);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
 const SHARED_PROJECTION = createAtlasProjection();
 
-let cachedStaticGeo: {
+interface CompiledStaticGeo {
   landPath: string;
   graticulePath: string;
   riverPaths: string[];
   mountainNodes: { x: number; y: number }[];
+  landPath2D: Path2D | null;
+  gratPath2D: Path2D | null;
+  riverPath2Ds: Path2D[];
+}
+
+let cachedStaticGeo: CompiledStaticGeo | null = null;
+let cachedWesterosPaths: {
+  landPath2D: Path2D | null;
+  essosPath2D: Path2D | null;
+  wallPath2D: Path2D | null;
+  riverPath2Ds: Path2D[];
 } | null = null;
 
-function getStaticGeography() {
+function createPath2D(d: string): Path2D | null {
+  if (!d || typeof Path2D === 'undefined') return null;
+  return new Path2D(d);
+}
+
+function getStaticGeography(): CompiledStaticGeo {
   if (cachedStaticGeo) return cachedStaticGeo;
   const pathGen = geoPath(SHARED_PROJECTION);
   const topology = landAtlasRaw as unknown as Topology<{ land: GeometryCollection }>;
   const landGeo = feature(topology, topology.objects.land);
-  const landD = pathGen(landGeo) || '';
-  const gratD = pathGen(geoGraticule10()) || '';
+
+  const visibleFeatures = landGeo.features.flatMap((f) => {
+    const geoms =
+      f.geometry.type === 'Polygon'
+        ? [f.geometry.coordinates]
+        : f.geometry.type === 'MultiPolygon'
+        ? f.geometry.coordinates
+        : [];
+    return geoms
+      .filter((poly) => {
+        let minLon = 180;
+        let maxLon = -180;
+        let minLat = 90;
+        let maxLat = -90;
+        for (const ring of poly) {
+          for (const [lon, lat] of ring) {
+            if (lon < minLon) minLon = lon;
+            if (lon > maxLon) maxLon = lon;
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+          }
+        }
+        return maxLon >= -28 && minLon <= 74 && maxLat >= 10 && minLat <= 76;
+      })
+      .map((coordinates) => ({
+        type: 'Feature' as const,
+        properties: {},
+        geometry: { type: 'Polygon' as const, coordinates },
+      }));
+  });
+
+  const rawLandD =
+    visibleFeatures.length > 0
+      ? pathGen({ type: 'FeatureCollection', features: visibleFeatures }) || ''
+      : pathGen(landGeo) || '';
+  const landD = rawLandD.replace(/(\d+\.\d)\d+/g, '$1');
+  const gratD = (pathGen(geoGraticule10()) || '').replace(/(\d+\.\d)\d+/g, '$1');
 
   const riversD = HISTORICAL_RIVERS.map((pts) => {
     const projected = pts
@@ -273,7 +384,7 @@ function getStaticGeography() {
       .filter((p): p is [number, number] => Boolean(p));
     if (projected.length < 2) return '';
     return `M ${projected.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L ')}`;
-  });
+  }).filter(Boolean);
 
   const mtnNodes: { x: number; y: number }[] = [];
   for (const range of MOUNTAIN_RANGES) {
@@ -288,13 +399,76 @@ function getStaticGeography() {
     graticulePath: gratD,
     riverPaths: riversD,
     mountainNodes: mtnNodes,
+    landPath2D: createPath2D(landD),
+    gratPath2D: createPath2D(gratD),
+    riverPath2Ds: riversD.map((d) => createPath2D(d)).filter((p): p is Path2D => p !== null),
   };
   return cachedStaticGeo;
 }
 
 const WESTEROS_RIVER_PATHS = WESTEROS_RIVERS.map((pts) =>
   pts.length < 2 ? '' : `M ${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L ')}`
-);
+).filter(Boolean);
+
+function getWesterosPaths() {
+  if (cachedWesterosPaths) return cachedWesterosPaths;
+  cachedWesterosPaths = {
+    landPath2D: createPath2D(WESTEROS_LAND_PATH),
+    essosPath2D: createPath2D(ESSOS_COAST_PATH),
+    wallPath2D: createPath2D(WESTEROS_WALL_PATH),
+    riverPath2Ds: WESTEROS_RIVER_PATHS.map((d) => createPath2D(d)).filter((p): p is Path2D => p !== null),
+  };
+  return cachedWesterosPaths;
+}
+
+interface HatchPatterns {
+  occupied: CanvasPattern | null;
+  terra: CanvasPattern | null;
+}
+
+let cachedPatterns: HatchPatterns | null = null;
+function getHatchPatterns(ctx: CanvasRenderingContext2D): HatchPatterns {
+  if (cachedPatterns) return cachedPatterns;
+  // Occupied diagonal hatch (6x6 rotated 45deg)
+  const occCanvas = document.createElement('canvas');
+  occCanvas.width = 8;
+  occCanvas.height = 8;
+  const octx = occCanvas.getContext('2d');
+  if (octx) {
+    octx.strokeStyle = 'rgba(24, 13, 7, 0.65)';
+    octx.lineWidth = 2.0;
+    octx.beginPath();
+    octx.moveTo(-2, 6);
+    octx.lineTo(6, -2);
+    octx.moveTo(2, 10);
+    octx.lineTo(10, 2);
+    octx.stroke();
+  }
+  // Terra incognita parchment hatch
+  const terCanvas = document.createElement('canvas');
+  terCanvas.width = 10;
+  terCanvas.height = 10;
+  const tctx = terCanvas.getContext('2d');
+  if (tctx) {
+    tctx.fillStyle = '#8C7757';
+    tctx.fillRect(0, 0, 10, 10);
+    tctx.strokeStyle = 'rgba(110, 91, 64, 0.45)';
+    tctx.lineWidth = 1.2;
+    tctx.beginPath();
+    tctx.moveTo(0, 0);
+    tctx.lineTo(10, 10);
+    tctx.moveTo(-5, 5);
+    tctx.lineTo(5, 15);
+    tctx.moveTo(5, -5);
+    tctx.lineTo(15, 5);
+    tctx.stroke();
+  }
+  cachedPatterns = {
+    occupied: ctx.createPattern(occCanvas, 'repeat'),
+    terra: ctx.createPattern(terCanvas, 'repeat'),
+  };
+  return cachedPatterns;
+}
 
 interface AtlasBundle {
   atlas: AtlasGeometry;
@@ -302,6 +476,12 @@ interface AtlasBundle {
   sameDuchyEdges: SharedBorderEdge[];
   duchyOuterEdges: SharedBorderEdge[];
   empireOuterEdges: SharedBorderEdge[];
+  countyPath2Ds: Record<string, Path2D>;
+  countyBBoxes: Record<string, BBox>;
+  sameDuchyPath2D: Path2D | null;
+  frontierPath2D: Path2D | null;
+  empireAllPath2D: Path2D | null;
+  tradeCorridorPaths: { color: string; dashed: boolean; path2D: Path2D }[];
 }
 
 const atlasBundleCache = new Map<string, AtlasBundle>();
@@ -314,9 +494,19 @@ function getCachedAtlasBundle(counties: Record<string, County>, isWesteros: bool
 
   const atlas = buildAtlasGeometry(counties, isWesteros ? WESTEROS_PROJECTION : SHARED_PROJECTION);
   const duchyCountMap: Record<string, number> = {};
+  const countyPath2Ds: Record<string, Path2D> = {};
+  const countyBBoxes: Record<string, BBox> = {};
+
   for (const c of Object.values(counties)) {
     duchyCountMap[c.duchyId] = (duchyCountMap[c.duchyId] || 0) + 1;
+    const geo = atlas.counties[c.id];
+    if (geo?.pathD) {
+      const p2d = createPath2D(geo.pathD);
+      if (p2d) countyPath2Ds[c.id] = p2d;
+      countyBBoxes[c.id] = computePathBBox(geo.pathD);
+    }
   }
+
   const sameDuchyEdges: SharedBorderEdge[] = [];
   const duchyOuterEdges: SharedBorderEdge[] = [];
   const empireOuterEdges: SharedBorderEdge[] = [];
@@ -326,15 +516,46 @@ function getCachedAtlasBundle(counties: Record<string, County>, isWesteros: bool
     if (!e.sameEmpire) empireOuterEdges.push(e);
   }
 
+  const sameDuchyJoinedD = sameDuchyEdges.map((e) => e.pathD).join(' ');
+  const frontierJoinedD = atlas.frontierEdges.join(' ');
+  const empireJoinedD = empireOuterEdges.map((e) => e.pathD).join(' ');
+
+  const tradeCorridorPaths: { color: string; dashed: boolean; path2D: Path2D }[] = [];
+  if (!isWesteros) {
+    for (const corr of TRADE_CORRIDORS) {
+      const pts = corr.stops
+        .map((id) => atlas.counties[id]?.capXY)
+        .filter((xy): xy is [number, number] => Boolean(xy));
+      if (pts.length < 2) continue;
+      const d = `M ${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L ')}`;
+      const p2d = createPath2D(d);
+      if (p2d) tradeCorridorPaths.push({ color: corr.color, dashed: corr.mode === 'sea', path2D: p2d });
+    }
+  }
+
   const bundle: AtlasBundle = {
     atlas,
     duchyCountMap,
     sameDuchyEdges,
     duchyOuterEdges,
     empireOuterEdges,
+    countyPath2Ds,
+    countyBBoxes,
+    sameDuchyPath2D: createPath2D(sameDuchyJoinedD),
+    frontierPath2D: createPath2D(frontierJoinedD),
+    empireAllPath2D: createPath2D(empireJoinedD),
+    tradeCorridorPaths,
   };
   atlasBundleCache.set(sig, bundle);
   return bundle;
+}
+
+interface MarchHitRect {
+  countyId: string;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
 }
 
 const RealmMapInner: React.FC<RealmMapProps> = ({
@@ -348,8 +569,9 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
   highlightTier = 'kingdom',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const viewportGroupRef = useRef<SVGGElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseCacheCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseCacheDirtyRef = useRef<boolean>(true);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragOriginRef = useRef<{
     clientX: number;
@@ -363,12 +585,14 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
   } | null>(null);
   const didDragRef = useRef(false);
   const isDraggingRef = useRef(false);
+  const isWheelingRef = useRef(false);
   const capturedPointerIdRef = useRef<number | null>(null);
-  const rafTransformRef = useRef<number | null>(null);
+  const rafDrawRef = useRef<number | null>(null);
   const commitTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; countyId: string }>({ time: 0, countyId: '' });
+  const marchHitRectsRef = useRef<MarchHitRect[]>([]);
 
-  const [zoom, setZoom] = useState(1.06);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [zoomUi, setZoomUi] = useState(1.06);
   const viewRef = useRef({ zoom: 1.06, panX: 0, panY: 0 });
   const containerSizeRef = useRef({ width: 1000, height: 620 });
   const [containerMeasured, setContainerMeasured] = useState(false);
@@ -386,119 +610,23 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
   const [focusMode, setFocusMode] = useState(false);
   const [selectedPresetZoom, setSelectedPresetZoom] = useState<number>(2.1);
 
-  const writeTransformDom = () => {
-    const g = viewportGroupRef.current;
-    if (!g) return;
-    const { zoom: z, panX, panY } = viewRef.current;
-    g.setAttribute(
-      'transform',
-      `translate(500, 310) translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${z.toFixed(3)}) translate(-500, -310)`
-    );
-  };
-
-  const scheduleTransformDom = () => {
-    if (rafTransformRef.current !== null) return;
-    rafTransformRef.current = window.requestAnimationFrame(() => {
-      rafTransformRef.current = null;
-      writeTransformDom();
-    });
-  };
-
-  const applyTransformLive = (
-    nextZoom: number,
-    nextPanX: number,
-    nextPanY: number,
-    commitMode: 'immediate' | 'debounced' | 'none' = 'none'
-  ) => {
-    viewRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
-    if (commitMode === 'immediate') {
-      if (rafTransformRef.current !== null) {
-        window.cancelAnimationFrame(rafTransformRef.current);
-        rafTransformRef.current = null;
-      }
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-        commitTimerRef.current = null;
-      }
-      writeTransformDom();
-      setZoom(nextZoom);
-      setPan({ x: nextPanX, y: nextPanY });
-      return;
-    }
-
-    scheduleTransformDom();
-
-    if (commitMode === 'debounced') {
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-      }
-      commitTimerRef.current = window.setTimeout(() => {
-        commitTimerRef.current = null;
-        const v = viewRef.current;
-        setZoom(v.zoom);
-        setPan({ x: v.panX, y: v.panY });
-      }, 160);
-    }
-  };
-
-  useEffect(() => {
-    writeTransformDom();
-    return () => {
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-      }
-      if (rafTransformRef.current !== null) {
-        window.cancelAnimationFrame(rafTransformRef.current);
-      }
-    };
-  }, []);
-
-  // Track exact rendered map container dimensions so xMidYMid slice panning & zooming stay 1:1
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const updateSize = (w: number, h: number) => {
-      if (w < 10 || h < 10) return;
-      containerSizeRef.current = { width: w, height: h };
-      setIsPortrait(h > w * 1.05);
-      setContainerMeasured(true);
-      writeTransformDom();
-    };
-    const rect = el.getBoundingClientRect();
-    updateSize(rect.width, rect.height);
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        updateSize(entry.contentRect.width, entry.contentRect.height);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
   const isWesteros = state.eraId === 'agot';
   const projection = isWesteros ? WESTEROS_PROJECTION : SHARED_PROJECTION;
   const eurasiaGeo = getStaticGeography();
-  const landPath = isWesteros ? WESTEROS_LAND_PATH : eurasiaGeo.landPath;
-  const graticulePath = eurasiaGeo.graticulePath;
-  const riverPaths = isWesteros ? WESTEROS_RIVER_PATHS : eurasiaGeo.riverPaths;
+  const westerosPaths = isWesteros ? getWesterosPaths() : null;
+  const landPath2D = isWesteros ? westerosPaths!.landPath2D : eurasiaGeo.landPath2D;
+  const riverPath2Ds = isWesteros ? westerosPaths!.riverPath2Ds : eurasiaGeo.riverPath2Ds;
   const mountainNodes = isWesteros ? WESTEROS_MOUNTAINS : eurasiaGeo.mountainNodes;
   const regionPresets = isWesteros ? WESTEROS_REGION_PRESETS : MAP_REGION_PRESETS;
-  const clipPathId = isWesteros ? 'exact-westeros-land-clip' : 'exact-eurasia-land-clip';
 
-  const { atlas, duchyCountMap, sameDuchyEdges, duchyOuterEdges, empireOuterEdges } = useMemo(
+  const bundle = useMemo(
     () => getCachedAtlasBundle(state.counties, isWesteros),
     [state.counties, isWesteros]
   );
+  const { atlas, duchyCountMap, duchyOuterEdges, countyPath2Ds, countyBBoxes } = bundle;
 
-  // Batch inner county & outer frontier borders into single <path> elements to cut ~370 SVG DOM nodes
-  const sameDuchyJoinedD = useMemo(() => sameDuchyEdges.map((e) => e.pathD).join(' '), [sameDuchyEdges]);
-  const frontierJoinedD = useMemo(() => atlas.frontierEdges.join(' '), [atlas.frontierEdges]);
-
-  // Memoize county array once to avoid repeated Object.values scans on every render/tick
   const countiesList = useMemo(() => Object.values(state.counties), [state.counties]);
 
-  // Precompute top-liege map only when counties or characters change (not on army-only day ticks)
   const topLiegeByCounty = useMemo(() => {
     const map: Record<string, string> = {};
     for (const c of countiesList) {
@@ -507,7 +635,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     return map;
   }, [countiesList, state.characters]);
 
-  // Sovereign realm centroids for Realm mode labels
   const realmCentroids = useMemo(() => {
     const accum: Record<string, { name: string; sx: number; sy: number; count: number }> = {};
     for (const c of countiesList) {
@@ -540,7 +667,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       }));
   }, [countiesList, state.characters, atlas.counties, topLiegeByCounty]);
 
-  // Cultural & Religious breakdown across all counties
   const { religionBreakdown, cultureBreakdown, totalCounties } = useMemo(() => {
     const relMap: Record<string, number> = {};
     const culMap: Record<string, number> = {};
@@ -557,7 +683,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     return { religionBreakdown: relList, cultureBreakdown: culList, totalCounties: countiesList.length || 1 };
   }, [countiesList]);
 
-  // Precompute dynamic hierarchy counts for Map Key legend (stays accurate across timelines)
   const hierarchyCounts = useMemo(() => {
     const empires = new Set<string>();
     const kingdoms = new Set<string>();
@@ -567,15 +692,9 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       kingdoms.add(c.deJureKingdomId);
       duchies.add(c.duchyId);
     }
-    return {
-      empires: empires.size,
-      kingdoms: kingdoms.size,
-      duchies: duchies.size,
-      counties: countiesList.length,
-    };
+    return { empires: empires.size, kingdoms: kingdoms.size, duchies: duchies.size, counties: countiesList.length };
   }, [countiesList]);
 
-  // Precompute kingdom/sovereign border edges so they are not filtered on every render
   const kingdomEdges = useMemo(
     () =>
       atlas.sharedEdges.filter(
@@ -584,99 +703,11 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     [atlas.sharedEdges, topLiegeByCounty]
   );
 
-  // Precompute plague lookup Set to avoid O(n*m) array .includes scans per frame
   const plagueCountySet = useMemo(
     () => new Set(state.plague?.countyIds || []),
     [state.plague?.countyIds]
   );
 
-  // Auto-switch Overview tab when user clicks Religion or Culture lens (closing conflicting popovers)
-  useEffect(() => {
-    if (mapMode === 'religion' && !state.noFaithSystem) {
-      setOverviewTab('religion');
-      setOverviewOpen(true);
-      setMenuOpen(false);
-      setControlsOpen(false);
-    } else if (mapMode === 'culture') {
-      setOverviewTab('culture');
-      setOverviewOpen(true);
-      setMenuOpen(false);
-      setControlsOpen(false);
-    }
-  }, [mapMode, state.noFaithSystem]);
-
-  useEffect(() => {
-    if (state.noFaithSystem && overviewTab === 'religion') {
-      setOverviewTab('culture');
-      setHighlightedTraitKey(null);
-    }
-  }, [state.noFaithSystem, overviewTab]);
-
-  const getMinZoom = () => {
-    // Keep the landmass filling the viewport comfortably so no half-blank ocean gap appears
-    const { width, height } = containerSizeRef.current;
-    return height > width * 1.05 ? 0.92 : 0.96;
-  };
-
-  const clampPan = (px: number, py: number, z: number) => {
-    // Keep Europe/Mediterranean/Persia reachable while preventing empty half-screen sea voids
-    const { width, height } = containerSizeRef.current;
-    const coverScale = Math.max(width / 1000, height / 620) || 1;
-    const visW = width / coverScale;
-    const visH = height / coverScale;
-    const maxPanX = Math.max(0, (1000 * z - visW) * 0.5 + 90);
-    const maxPanY = Math.max(0, (620 * z - visH) * 0.5 + 70);
-    return {
-      x: Math.max(-maxPanX, Math.min(maxPanX, px)),
-      y: Math.max(-maxPanY, Math.min(maxPanY, py)),
-    };
-  };
-
-  const zoomAtOffset = (nextZoomRaw: number, ox: number, oy: number, commitMode: 'immediate' | 'debounced' = 'immediate') => {
-    const { zoom: prevZ, panX: prevPanX, panY: prevPanY } = viewRef.current;
-    const { width, height } = containerSizeRef.current;
-    const coverScale = Math.max(width / 1000, height / 620) || 1;
-    const minZ = getMinZoom();
-    const nextZ = Math.max(minZ, Math.min(8.0, Number(nextZoomRaw.toFixed(3))));
-    const svgRelX = (ox / coverScale - prevPanX) / prevZ;
-    const svgRelY = (oy / coverScale - prevPanY) / prevZ;
-    const clamped = clampPan(
-      ox / coverScale - svgRelX * nextZ,
-      oy / coverScale - svgRelY * nextZ,
-      nextZ
-    );
-    applyTransformLive(nextZ, clamped.x, clamped.y, commitMode);
-  };
-
-  // Non-passive wheel listener so scrolling zooms smoothly up to 8.0x without scrolling the page
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const rect = el.getBoundingClientRect();
-      const ox = e.clientX - rect.left - rect.width * 0.5;
-      const oy = e.clientY - rect.top - rect.height * 0.5;
-      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      zoomAtOffset(viewRef.current.zoom * factor, ox, oy, 'debounced');
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, []);
-
-  const focusOnCoords = (xy: [number, number], targetZoom = 3.2) => {
-    const z = Math.max(getMinZoom(), Math.min(8.0, targetZoom));
-    const clamped = clampPan((500 - xy[0]) * z, (310 - xy[1]) * z, z);
-    applyTransformLive(z, clamped.x, clamped.y, 'immediate');
-  };
-
-  const focusOnLonLat = (lonLat: [number, number], targetZoom: number) => {
-    const pt = projection(lonLat) as [number, number] | null;
-    if (pt) focusOnCoords(pt, targetZoom);
-  };
-
-  // Compute the player's territory & immediate neighboring county set for Territory Focus Mode
   const { focusCountySet, focusBounds } = useMemo(() => {
     const core = new Set<string>();
     const withNeighbors = new Set<string>();
@@ -734,6 +765,1042 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     };
   }, [countiesList, state.counties, state.playerId, isStartPicker, selectedCountyId, topLiegeByCounty, atlas.counties]);
 
+  const playerArmy = useMemo(
+    () => Object.values(state.armies).find((a) => a.ownerId === state.playerId),
+    [state.armies, state.playerId]
+  );
+  const raisedNeighborSet = useMemo(() => {
+    if (!playerArmy?.isRaised) return new Set<string>();
+    const c = state.counties[playerArmy.countyId];
+    return new Set(c ? c.neighbors : []);
+  }, [playerArmy?.isRaised, playerArmy?.countyId, state.counties]);
+
+  const selectedCountyObj = selectedCountyId ? state.counties[selectedCountyId] : null;
+  const hoveredCountyObj = hoveredCountyId ? state.counties[hoveredCountyId] : null;
+  const selectedTopLiegeId = selectedCountyObj ? topLiegeByCounty[selectedCountyObj.id] : null;
+
+  const borderPath2Ds = useMemo(() => {
+    const selDuchyId = selectedCountyObj?.duchyId || null;
+    const selKingdomId = selectedCountyObj?.deJureKingdomId || null;
+    let duchyNormal = '';
+    let duchySelected = '';
+    for (const e of duchyOuterEdges) {
+      const hit =
+        selDuchyId !== null &&
+        (state.counties[e.aId]?.duchyId === selDuchyId || state.counties[e.bId]?.duchyId === selDuchyId);
+      if (hit) duchySelected += e.pathD + ' ';
+      else duchyNormal += e.pathD + ' ';
+    }
+    let kingdomNormal = '';
+    let kingdomSov = '';
+    let kingdomGold = '';
+    let kingdomSelectedGold = '';
+    for (const e of kingdomEdges) {
+      const isSovDiff = topLiegeByCounty[e.aId] !== topLiegeByCounty[e.bId];
+      const hit =
+        selKingdomId !== null &&
+        (state.counties[e.aId]?.deJureKingdomId === selKingdomId ||
+          state.counties[e.bId]?.deJureKingdomId === selKingdomId);
+      if (isSovDiff && mapMode === 'realm') kingdomSov += e.pathD + ' ';
+      else kingdomNormal += e.pathD + ' ';
+      if (hit) kingdomSelectedGold += e.pathD + ' ';
+      else if (mapMode === 'kingdom' || (mapMode === 'realm' && isSovDiff)) kingdomGold += e.pathD + ' ';
+    }
+    return {
+      duchyNormal: createPath2D(duchyNormal),
+      duchySelected: createPath2D(duchySelected),
+      kingdomNormal: createPath2D(kingdomNormal),
+      kingdomSov: createPath2D(kingdomSov),
+      kingdomGold: createPath2D(kingdomGold),
+      kingdomSelectedGold: createPath2D(kingdomSelectedGold),
+    };
+  }, [duchyOuterEdges, kingdomEdges, selectedCountyObj?.duchyId, selectedCountyObj?.deJureKingdomId, state.counties, topLiegeByCounty, mapMode]);
+
+  const countyRenderMeta = useMemo(() => {
+    const fills: Record<string, { color: string; opacity: number }> = {};
+    for (const county of countiesList) {
+      let color: string;
+      if (mapMode === 'county') {
+        color = adjustHex(hashColor(county.id), county.id + '_c', 11);
+      } else if (mapMode === 'duchy') {
+        color = adjustHex(hashColor(county.duchyId), county.id, 4);
+      } else if (mapMode === 'kingdom') {
+        color = adjustHex(KINGDOM_COLORS[county.deJureKingdomId] || hashColor(county.deJureKingdomId), county.duchyId, 3);
+      } else if (mapMode === 'empire') {
+        color = adjustHex(EMPIRE_COLORS[county.deJureEmpireId] || hashColor(county.deJureEmpireId), county.deJureKingdomId, 3);
+      } else if (mapMode === 'realm') {
+        const topId = topLiegeByCounty[county.id];
+        const topChar = state.characters[topId];
+        const dyn = topChar ? state.dynasties[topChar.dynastyId] : null;
+        color = adjustHex(dyn?.color || hashColor(topId), county.id, 4);
+      } else if (mapMode === 'trade') {
+        color = adjustHex(TRADE_COMMODITIES[getCountyTradeCommodity(county)].color, county.id, 3);
+      } else if (mapMode === 'religion') {
+        color = FAITH_COLORS[county.faith] || hashColor(county.faith);
+      } else if (mapMode === 'culture') {
+        color = CULTURE_COLORS[county.culture] || hashColor(county.culture);
+      } else if (mapMode === 'development') {
+        color =
+          county.development >= 26
+            ? '#E0A824'
+            : county.development >= 20
+            ? '#9BBE3B'
+            : county.development >= 14
+            ? '#3E946B'
+            : county.development >= 9
+            ? '#3B6F85'
+            : '#594C42';
+      } else {
+        color = county.control >= 90 ? '#2D8A4E' : county.control >= 75 ? '#D49828' : '#B8332A';
+      }
+
+      const matchesFilter =
+        !highlightedTraitKey ||
+        (highlightedTraitKey.kind === 'religion' && county.faith === highlightedTraitKey.value) ||
+        (highlightedTraitKey.kind === 'culture' && county.culture === highlightedTraitKey.value);
+      const inFocus = !focusMode || focusCountySet.has(county.id);
+      const isSelected = county.id === selectedCountyId;
+      let isTierLit = false;
+      if (selectedCountyObj) {
+        if (!isStartPicker) {
+          isTierLit = county.id === selectedCountyObj.id || county.duchyId === selectedCountyObj.duchyId;
+        } else if (highlightTier === 'county') {
+          isTierLit = county.id === selectedCountyObj.id;
+        } else if (highlightTier === 'duchy') {
+          isTierLit = county.duchyId === selectedCountyObj.duchyId;
+        } else if (highlightTier === 'kingdom') {
+          isTierLit = county.deJureKingdomId === selectedCountyObj.deJureKingdomId;
+        } else {
+          isTierLit =
+            topLiegeByCounty[county.id] === selectedTopLiegeId ||
+            county.deJureEmpireId === selectedCountyObj.deJureEmpireId;
+        }
+      }
+
+      let opacity = 0.93;
+      if (!matchesFilter) opacity = 0.36;
+      else if (!inFocus) opacity = 0.56;
+      else if (isSelected) opacity = 1.0;
+      else if (isTierLit) opacity = 0.97;
+      else if (isStartPicker && selectedCountyObj) opacity = 0.85;
+
+      fills[county.id] = { color, opacity };
+    }
+    return fills;
+  }, [
+    countiesList,
+    mapMode,
+    topLiegeByCounty,
+    state.characters,
+    state.dynasties,
+    highlightedTraitKey,
+    focusMode,
+    focusCountySet,
+    selectedCountyId,
+    selectedCountyObj,
+    isStartPicker,
+    highlightTier,
+    selectedTopLiegeId,
+  ]);
+
+  // Draw the static/base terrain + provinces + borders (used either into the 1600x992 cache OR live at high zoom!)
+  const renderBaseWorld = useCallback(
+    (ctx: CanvasRenderingContext2D, zForWidths: number) => {
+      const patterns = getHatchPatterns(ctx);
+      const borderScale = 1 / Math.pow(Math.max(0.8, zForWidths), 0.58);
+      const invZoom = 1 / Math.pow(Math.max(0.8, zForWidths), 0.72);
+
+      // 1. Portolan radiating rhumb lines
+      ctx.save();
+      ctx.strokeStyle = 'rgba(41, 60, 64, 0.42)';
+      ctx.lineWidth = 0.55 * borderScale;
+      ctx.beginPath();
+      for (const r of RAD_LINES) {
+        ctx.moveTo(105 - r.dx, 420 - r.dy);
+        ctx.lineTo(105 + r.dx, 420 + r.dy);
+        ctx.moveTo(610 - r.dx, 390 - r.dy);
+        ctx.lineTo(610 + r.dx, 390 + r.dy);
+      }
+      ctx.stroke();
+
+      // 2. Antique sea graticule (Eurasia)
+      if (!isWesteros && eurasiaGeo.gratPath2D) {
+        ctx.strokeStyle = 'rgba(133, 161, 163, 0.28)';
+        ctx.lineWidth = 0.45 * borderScale;
+        ctx.stroke(eurasiaGeo.gratPath2D);
+      }
+
+      // 3. Coastal glow contour
+      if (landPath2D) {
+        ctx.strokeStyle = 'rgba(107, 142, 146, 0.42)';
+        ctx.lineWidth = 7 * borderScale;
+        ctx.lineJoin = 'round';
+        ctx.stroke(landPath2D);
+      }
+
+      // 4. Decorative Western Essos across Narrow Sea (AGOT)
+      if (isWesteros && westerosPaths?.essosPath2D) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(54, 80, 85, 0.5)';
+        ctx.lineWidth = 9 * borderScale;
+        ctx.lineJoin = 'round';
+        ctx.stroke(westerosPaths.essosPath2D);
+        ctx.globalAlpha = 0.88;
+        ctx.fillStyle = patterns.terra || '#8C7757';
+        ctx.fill(westerosPaths.essosPath2D);
+        ctx.strokeStyle = '#24150A';
+        ctx.lineWidth = 1.2 * borderScale;
+        ctx.stroke(westerosPaths.essosPath2D);
+        ctx.restore();
+      }
+
+      // 5. Shaded outer wasteland base
+      if (landPath2D) {
+        ctx.fillStyle = patterns.terra || '#8C7757';
+        ctx.fill(landPath2D);
+
+        // 6. Clip provinces cleanly to coastline (single GPU clip per bake, ZERO clip during panning!)
+        ctx.save();
+        ctx.clip(landPath2D);
+
+        // 6a. Voronoi provinces
+        for (const county of countiesList) {
+          const p2d = countyPath2Ds[county.id];
+          const meta = countyRenderMeta[county.id];
+          if (!p2d || !meta) continue;
+          ctx.globalAlpha = meta.opacity;
+          ctx.fillStyle = meta.color;
+          ctx.fill(p2d);
+          ctx.strokeStyle = meta.color;
+          ctx.lineWidth = 0.45 * borderScale;
+          ctx.stroke(p2d);
+
+          if (!isStartPicker && county.occupiedByWarId && patterns.occupied) {
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = patterns.occupied;
+            ctx.fill(p2d);
+          }
+        }
+        ctx.globalAlpha = 1;
+
+        // 6b. Micro-terrain (forests & hills)
+        ctx.globalAlpha = 0.4;
+        ctx.fillStyle = '#183016';
+        ctx.strokeStyle = '#1E120A';
+        ctx.lineWidth = 0.8 * borderScale;
+        for (const county of countiesList) {
+          const geo = atlas.counties[county.id];
+          if (!geo) continue;
+          const [cx, cy] = geo.capXY;
+          if (county.terrain === 'forest') {
+            ctx.beginPath();
+            ctx.moveTo(cx + 7, cy + 1);
+            ctx.lineTo(cx + 9.5, cy + 6);
+            ctx.lineTo(cx + 4.5, cy + 6);
+            ctx.closePath();
+            ctx.moveTo(cx + 11, cy + 2.5);
+            ctx.lineTo(cx + 13.2, cy + 6.5);
+            ctx.lineTo(cx + 8.8, cy + 6.5);
+            ctx.closePath();
+            ctx.fill();
+          } else if (county.terrain === 'hills') {
+            ctx.beginPath();
+            ctx.moveTo(cx - 8, cy + 6);
+            ctx.quadraticCurveTo(cx - 4, cy + 2, cx, cy + 6);
+            ctx.quadraticCurveTo(cx + 4, cy + 2, cx + 8, cy + 6);
+            ctx.stroke();
+          }
+        }
+
+        // 6c. Major illuminated mountain chains
+        ctx.globalAlpha = 0.65;
+        const mScale = 1 / Math.pow(Math.max(0.8, zForWidths), 0.55);
+        for (const m of mountainNodes) {
+          ctx.beginPath();
+          ctx.moveTo(m.x - 4 * mScale, m.y + 3 * mScale);
+          ctx.lineTo(m.x, m.y - 4 * mScale);
+          ctx.lineTo(m.x + 4 * mScale, m.y + 3 * mScale);
+          ctx.closePath();
+          ctx.fillStyle = '#B59B74';
+          ctx.fill();
+          ctx.strokeStyle = '#24150A';
+          ctx.lineWidth = 0.7 * mScale;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(m.x, m.y - 4 * mScale);
+          ctx.lineTo(m.x + 4 * mScale, m.y + 3 * mScale);
+          ctx.lineTo(m.x + 0.5 * mScale, m.y + 3 * mScale);
+          ctx.closePath();
+          ctx.fillStyle = '#634B31';
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // 6d. Historical rivers
+        ctx.strokeStyle = 'rgba(46, 107, 132, 0.88)';
+        ctx.lineWidth = 1.65 * borderScale;
+        ctx.lineCap = 'round';
+        for (const rp of riverPath2Ds) {
+          ctx.stroke(rp);
+        }
+
+        // 6e. 4-Tier Hierarchical Borders (single batched strokes!)
+        ctx.lineCap = 'round';
+        const countyBorderOpacity =
+          mapMode === 'county' ? 0.88 : mapMode === 'duchy' ? 0.42 : zForWidths >= 1.3 ? 0.52 : 0.35;
+        const countyBorderWidth = (mapMode === 'county' ? 1.25 : 0.7) * borderScale;
+        const duchyBorderWidth = (mapMode === 'duchy' ? 2.9 : mapMode === 'county' ? 2.35 : 1.95) * borderScale;
+        const kingdomBorderWidth = (mapMode === 'kingdom' ? 3.2 : 2.4) * borderScale;
+        const empireBorderWidth = (mapMode === 'empire' ? 3.9 : 2.85) * borderScale;
+
+        if (bundle.sameDuchyPath2D) {
+          ctx.save();
+          ctx.strokeStyle = `rgba(18, 10, 5, ${countyBorderOpacity})`;
+          ctx.lineWidth = countyBorderWidth;
+          if (mapMode !== 'county') ctx.setLineDash([2.8 * borderScale, 1.6 * borderScale]);
+          ctx.stroke(bundle.sameDuchyPath2D);
+          ctx.restore();
+        }
+        if (borderPath2Ds.duchyNormal) {
+          ctx.strokeStyle = 'rgba(18, 10, 5, 0.9)';
+          ctx.lineWidth = duchyBorderWidth;
+          ctx.stroke(borderPath2Ds.duchyNormal);
+        }
+        if (borderPath2Ds.duchySelected) {
+          ctx.strokeStyle = '#FFE28A';
+          ctx.lineWidth = duchyBorderWidth * 1.3;
+          ctx.stroke(borderPath2Ds.duchySelected);
+        }
+        if (borderPath2Ds.kingdomNormal) {
+          ctx.strokeStyle = 'rgba(13, 6, 3, 0.96)';
+          ctx.lineWidth = kingdomBorderWidth;
+          ctx.stroke(borderPath2Ds.kingdomNormal);
+        }
+        if (borderPath2Ds.kingdomSov) {
+          ctx.strokeStyle = 'rgba(13, 6, 3, 0.96)';
+          ctx.lineWidth = kingdomBorderWidth * 1.15;
+          ctx.stroke(borderPath2Ds.kingdomSov);
+        }
+        if (borderPath2Ds.kingdomGold) {
+          ctx.strokeStyle = 'rgba(223, 190, 111, 0.55)';
+          ctx.lineWidth = 0.85 * borderScale;
+          ctx.stroke(borderPath2Ds.kingdomGold);
+        }
+        if (borderPath2Ds.kingdomSelectedGold) {
+          ctx.strokeStyle = 'rgba(255, 240, 179, 0.92)';
+          ctx.lineWidth = 0.85 * borderScale;
+          ctx.stroke(borderPath2Ds.kingdomSelectedGold);
+        }
+        if (bundle.empireAllPath2D) {
+          ctx.strokeStyle = 'rgba(10, 5, 2, 0.98)';
+          ctx.lineWidth = empireBorderWidth;
+          ctx.stroke(bundle.empireAllPath2D);
+          ctx.strokeStyle = mapMode === 'empire' ? 'rgba(236, 201, 104, 0.92)' : 'rgba(236, 201, 104, 0.6)';
+          ctx.lineWidth = 1.15 * borderScale;
+          ctx.stroke(bundle.empireAllPath2D);
+        }
+        if (bundle.frontierPath2D) {
+          ctx.strokeStyle = 'rgba(28, 16, 7, 0.78)';
+          ctx.lineWidth = 1.65 * borderScale;
+          ctx.stroke(bundle.frontierPath2D);
+        }
+
+        ctx.restore(); // end land clip
+
+        // 7. Crisp coastline ink border
+        ctx.strokeStyle = '#180E07';
+        ctx.lineWidth = 1.45 * borderScale;
+        ctx.lineJoin = 'round';
+        ctx.stroke(landPath2D);
+      }
+
+      // 8. The Wall (AGOT)
+      if (isWesteros && westerosPaths?.wallPath2D) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(18, 33, 46, 0.85)';
+        ctx.lineWidth = 5.2 * borderScale;
+        ctx.stroke(westerosPaths.wallPath2D);
+        ctx.strokeStyle = 'rgba(220, 238, 255, 0.96)';
+        ctx.lineWidth = 3.2 * borderScale;
+        ctx.stroke(westerosPaths.wallPath2D);
+        ctx.setLineDash([4 * borderScale, 2 * borderScale]);
+        ctx.strokeStyle = 'rgba(126, 196, 232, 0.92)';
+        ctx.lineWidth = 1.2 * borderScale;
+        ctx.stroke(westerosPaths.wallPath2D);
+        ctx.restore();
+      }
+
+      // 9. Static Trade Corridors (when trade mode)
+      if (mapMode === 'trade' && !isWesteros) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (const c of bundle.tradeCorridorPaths) {
+          ctx.setLineDash(c.dashed ? [5 * borderScale, 3.5 * borderScale] : []);
+          ctx.strokeStyle = 'rgba(24, 14, 7, 0.65)';
+          ctx.lineWidth = 3.1 * borderScale;
+          ctx.stroke(c.path2D);
+          ctx.strokeStyle = c.color;
+          ctx.lineWidth = 1.7 * borderScale;
+          ctx.stroke(c.path2D);
+        }
+        ctx.restore();
+      }
+
+      // Suppress unused warning on invZoom
+      void invZoom;
+      ctx.restore();
+    },
+    [
+      isWesteros,
+      eurasiaGeo,
+      landPath2D,
+      westerosPaths,
+      countiesList,
+      countyPath2Ds,
+      countyRenderMeta,
+      isStartPicker,
+      atlas,
+      mountainNodes,
+      riverPath2Ds,
+      mapMode,
+      bundle,
+      borderPath2Ds,
+    ]
+  );
+
+  // Mark base cache dirty whenever visual state that changes the base map updates
+  useEffect(() => {
+    baseCacheDirtyRef.current = true;
+  }, [renderBaseWorld]);
+
+  // Ref for live draw callback so pointer/wheel handlers always draw the freshest state without re-binding listeners
+  const drawFrameRef = useRef<() => void>(() => {});
+
+  const drawFrame = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const { width, height } = containerSizeRef.current;
+    if (width < 10 || height < 10) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const { zoom: z, panX, panY } = viewRef.current;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
+    const scale = coverScale * z;
+    const tx = width * 0.5 + panX * coverScale;
+    const ty = height * 0.5 + panY * coverScale;
+    const invZoom = 1 / Math.pow(Math.max(0.8, z), 0.72);
+    const borderScale = 1 / Math.pow(Math.max(0.8, z), 0.58);
+
+    // Ensure cached base canvas is baked (1600x992, takes ~4-8ms ONCE when mapMode/era/selection changes!)
+    if (!baseCacheCanvasRef.current) {
+      baseCacheCanvasRef.current = document.createElement('canvas');
+      baseCacheCanvasRef.current.width = CACHE_W;
+      baseCacheCanvasRef.current.height = CACHE_H;
+      baseCacheDirtyRef.current = true;
+    }
+    const cacheCanvas = baseCacheCanvasRef.current;
+    if (baseCacheDirtyRef.current) {
+      const cctx = cacheCanvas.getContext('2d');
+      if (cctx) {
+        cctx.setTransform(1, 0, 0, 1, 0, 0);
+        cctx.clearRect(0, 0, CACHE_W, CACHE_H);
+        cctx.setTransform(CACHE_SCALE, 0, 0, CACHE_SCALE, 0, 0);
+        renderBaseWorld(cctx, 1.35);
+      }
+      baseCacheDirtyRef.current = false;
+    }
+
+    // Clear main canvas (transparent so seamless CSS radial ocean gradient shines edge-to-edge!)
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, targetW, targetH);
+
+    // Apply exact world->screen camera matrix
+    ctx.setTransform(
+      dpr * scale,
+      0,
+      0,
+      dpr * scale,
+      dpr * (tx - WORLD_CX * scale),
+      dpr * (ty - WORLD_CY * scale)
+    );
+
+    // FAST PATH: Blit cached world bitmap (<0.3ms!) during all gestures & normal zoom <= 2.0
+    // CRISP PATH: When idle and zoomed > 2.0, draw live vector Path2Ds so borders stay razor sharp up to 800%!
+    const useLiveVectors = !isDraggingRef.current && !isWheelingRef.current && z > 2.05;
+    if (useLiveVectors) {
+      renderBaseWorld(ctx, z);
+    } else {
+      ctx.drawImage(cacheCanvas, 0, 0, WORLD_W, WORLD_H);
+    }
+
+    // Highlighted hovered & selected county crisp borders
+    if (hoveredCountyObj && countyPath2Ds[hoveredCountyObj.id]) {
+      ctx.save();
+      if (landPath2D) ctx.clip(landPath2D);
+      ctx.fillStyle = 'rgba(255, 253, 242, 0.14)';
+      ctx.fill(countyPath2Ds[hoveredCountyObj.id]);
+      ctx.restore();
+    }
+    if (selectedCountyObj && countyPath2Ds[selectedCountyObj.id]) {
+      ctx.save();
+      if (landPath2D) ctx.clip(landPath2D);
+      ctx.strokeStyle = '#FFFDF2';
+      ctx.lineWidth = 2.5 * borderScale;
+      ctx.stroke(countyPath2Ds[selectedCountyObj.id]);
+      ctx.restore();
+    }
+
+    // Essos italic water/continent labels (AGOT)
+    if (isWesteros) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(230, 210, 174, 0.65)';
+      ctx.font = `italic 600 ${Math.max(5, 11 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
+      ctx.fillText('ESSOS', 885, 340);
+      ctx.fillStyle = 'rgba(217, 195, 154, 0.6)';
+      ctx.font = `italic 600 ${Math.max(4, 6.8 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
+      ctx.fillText('FREE CITIES', 855, 366);
+
+      ctx.font = `700 ${Math.max(4, 5.8 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
+      ctx.strokeStyle = '#10212E';
+      ctx.lineWidth = 1.8 * invZoom;
+      ctx.lineJoin = 'round';
+      ctx.strokeText('THE WALL', 488, 96);
+      ctx.fillStyle = '#E6F5FF';
+      ctx.fillText('THE WALL', 488, 96);
+      ctx.restore();
+    }
+
+    // Active Trade Routes & Fondaco Posts
+    if (mapMode === 'trade' && !isWesteros) {
+      ctx.save();
+      for (const route of Object.values(state.tradeRoutes || {})) {
+        const o = atlas.counties[route.originCountyId]?.capXY;
+        const d = atlas.counties[route.destCountyId]?.capXY;
+        if (!o || !d) continue;
+        ctx.beginPath();
+        ctx.moveTo(o[0], o[1]);
+        ctx.quadraticCurveTo((o[0] + d[0]) * 0.5, (o[1] + d[1]) * 0.5 - 18, d[0], d[1]);
+        ctx.setLineDash([4 * borderScale, 2.5 * borderScale]);
+        ctx.strokeStyle = route.disrupted ? 'rgba(229, 115, 104, 0.95)' : 'rgba(255, 241, 168, 0.95)';
+        ctx.lineWidth = 2.2 * borderScale;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      for (const post of Object.values(state.tradePosts || {})) {
+        const xy = atlas.counties[post.countyId]?.capXY;
+        if (!xy) continue;
+        const r = 7.5 * invZoom;
+        ctx.beginPath();
+        ctx.moveTo(xy[0], xy[1] - r);
+        ctx.lineTo(xy[0] + r * 0.86, xy[1]);
+        ctx.lineTo(xy[0], xy[1] + r);
+        ctx.lineTo(xy[0] - r * 0.86, xy[1]);
+        ctx.closePath();
+        ctx.fillStyle = '#DFBE6F';
+        ctx.fill();
+        ctx.strokeStyle = '#180E07';
+        ctx.lineWidth = 1.2 * invZoom;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Macro Political Labels (hidden when zoomed into county names)
+    const showAllCountyLabels =
+      z >= 1.95 ||
+      (mapMode === 'county' && z >= 1.2) ||
+      (isStartPicker && highlightTier === 'county' && z >= 1.25);
+
+    if (!showAllCountyLabels) {
+      const macroLabels =
+        mapMode === 'empire'
+          ? z >= 2.1
+            ? atlas.kingdomCentroids
+            : atlas.empireCentroids
+          : mapMode === 'kingdom'
+          ? z >= 1.8
+            ? atlas.duchyCentroids
+            : atlas.kingdomCentroids
+          : mapMode === 'duchy'
+          ? atlas.duchyCentroids
+          : mapMode === 'realm'
+          ? z >= 1.6
+            ? atlas.duchyCentroids
+            : realmCentroids
+          : z >= 1.55
+          ? atlas.duchyCentroids
+          : atlas.kingdomCentroids;
+
+      const baseFont =
+        mapMode === 'empire' && z < 2.1
+          ? 10.8
+          : mapMode === 'duchy'
+          ? 8.8
+          : z >= 1.55
+          ? 8.0
+          : 9.2;
+
+      ctx.save();
+      ctx.font = `700 ${(baseFont * invZoom).toFixed(2)}px Cinzel, Georgia, serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(23, 13, 6, 0.92)';
+      ctx.lineWidth = 2.6 * invZoom;
+      ctx.fillStyle = '#FFF7E2';
+      for (const reg of macroLabels) {
+        ctx.strokeText(reg.name, reg.x, reg.y + 3 * invZoom);
+        ctx.fillText(reg.name, reg.x, reg.y + 3 * invZoom);
+      }
+      ctx.restore();
+    }
+
+    // Sea Labels
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(187, 209, 209, 0.68)';
+    if (isWesteros) {
+      for (const s of WESTEROS_SEA_LABELS) {
+        ctx.font = `italic 500 ${(s.size * invZoom).toFixed(2)}px Cinzel, Georgia, serif`;
+        ctx.fillText(s.label, s.x, s.y);
+      }
+    } else {
+      ctx.font = `italic 500 ${(9 * invZoom).toFixed(2)}px Cinzel, Georgia, serif`;
+      ctx.fillText('MARE NOSTRUM', 330, 394);
+      ctx.font = `italic 500 ${(7.5 * invZoom).toFixed(2)}px Cinzel, Georgia, serif`;
+      ctx.fillText('PONTUS EUXINUS', 588, 294);
+      ctx.fillText('OCEANUS ATLANTICUS', 90, 255);
+    }
+    ctx.restore();
+
+    // County Seat Markers, Rings, Labels & March Buttons
+    const nextMarchRects: MarchHitRect[] = [];
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineJoin = 'round';
+
+    for (const county of countiesList) {
+      const geo = atlas.counties[county.id];
+      if (!geo) continue;
+      const [cx, cy] = geo.capXY;
+      const isSelected = county.id === selectedCountyId;
+      const isHovered = county.id === hoveredCountyId;
+      const inSelectedDuchy = Boolean(selectedCountyObj && county.duchyId === selectedCountyObj.duchyId);
+      const inHoveredDuchy = Boolean(hoveredCountyObj && county.duchyId === hoveredCountyObj.duchyId);
+      const isMarchTarget = raisedNeighborSet.has(county.id);
+      const holder = state.characters[county.holderId];
+      const dyn = holder ? state.dynasties[holder.dynastyId] : null;
+      const isMajorSeat =
+        county.development >= 24 || county.id === state.characters[topLiegeByCounty[county.id]]?.capitalCountyId;
+
+      if (!isStartPicker && plagueCountySet.has(county.id)) {
+        ctx.save();
+        ctx.setLineDash([2.5 * invZoom, 2 * invZoom]);
+        ctx.strokeStyle = '#FF5E4D';
+        ctx.lineWidth = 1.5 * invZoom;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8.5 * invZoom, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (!isStartPicker && !state.noFaithSystem && state.greatHolyWar?.targetCountyId === county.id) {
+        ctx.strokeStyle = '#DFBE6F';
+        ctx.lineWidth = 1.7 * invZoom;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 10.5 * invZoom, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      const dotR = (isSelected ? 4.4 : inSelectedDuchy || isMajorSeat ? 3.2 : 2.3) * invZoom;
+      ctx.beginPath();
+      ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? '#FFE38A' : dyn?.color || '#C9442E';
+      ctx.fill();
+      ctx.strokeStyle = '#160C05';
+      ctx.lineWidth = (isSelected ? 1.6 : 1.1) * invZoom;
+      ctx.stroke();
+
+      const showLabel =
+        showAllCountyLabels ||
+        isSelected ||
+        isHovered ||
+        inSelectedDuchy ||
+        inHoveredDuchy ||
+        isMarchTarget ||
+        (isMajorSeat && z >= 1.35);
+
+      if (showLabel) {
+        const shortName = county.name.split(' (')[0];
+        ctx.font = `700 ${((isSelected || isHovered ? 7.2 : 6.0) * invZoom).toFixed(2)}px Cinzel, Georgia, serif`;
+        ctx.strokeStyle = '#180E07';
+        ctx.lineWidth = 2.4 * invZoom;
+        ctx.strokeText(shortName, cx, cy - 6 * invZoom);
+        ctx.fillStyle = '#FFF8E6';
+        ctx.fillText(shortName, cx, cy - 6 * invZoom);
+
+        if (z >= 3.2 && holder) {
+          ctx.font = `600 ${(5.4 * invZoom).toFixed(2)}px Lora, Georgia, serif`;
+          ctx.strokeStyle = '#160C05';
+          ctx.lineWidth = 1.8 * invZoom;
+          const sub = `${holder.titlePrefix} ${holder.firstName} · ${county.culture}`;
+          ctx.strokeText(sub, cx, cy + 10.5 * invZoom);
+          ctx.fillStyle = '#F4DB96';
+          ctx.fillText(sub, cx, cy + 10.5 * invZoom);
+        }
+      }
+
+      if (isMarchTarget && onOrderArmyMove) {
+        const bx = cx - 20 * invZoom;
+        const by = cy + 6 * invZoom;
+        const bw = 40 * invZoom;
+        const bh = 13 * invZoom;
+        drawRoundedRectPath(ctx, bx, by, bw, bh, 3 * invZoom);
+        ctx.fillStyle = '#1A110B';
+        ctx.fill();
+        ctx.strokeStyle = '#DFBE6F';
+        ctx.lineWidth = 0.9 * invZoom;
+        ctx.stroke();
+        ctx.font = `700 ${(7 * invZoom).toFixed(2)}px Cinzel, Georgia, serif`;
+        ctx.fillStyle = '#FBF4E2';
+        ctx.fillText('March', cx, by + 9 * invZoom);
+        nextMarchRects.push({
+          countyId: county.id,
+          minX: bx - 4 * invZoom,
+          minY: by - 4 * invZoom,
+          maxX: bx + bw + 4 * invZoom,
+          maxY: by + bh + 4 * invZoom,
+        });
+      }
+    }
+    ctx.restore();
+    marchHitRectsRef.current = nextMarchRects;
+
+    // Raised Armies & Siege Progress Bars
+    if (!isStartPicker) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const army of Object.values(state.armies)) {
+        if (!army.isRaised) continue;
+        const currProj = atlas.counties[army.countyId];
+        if (!currProj) continue;
+        const tgtProj = army.targetCountyId ? atlas.counties[army.targetCountyId] : null;
+        const x = tgtProj
+          ? currProj.capXY[0] + ((tgtProj.capXY[0] - currProj.capXY[0]) * army.marchProgress) / 100
+          : currProj.capXY[0];
+        const y = tgtProj
+          ? currProj.capXY[1] + ((tgtProj.capXY[1] - currProj.capXY[1]) * army.marchProgress) / 100
+          : currProj.capXY[1] + 10;
+        const isPlayer = army.ownerId === state.playerId;
+        const totalMen = army.levies + army.menAtArms.reduce((s, r) => s + r.size, 0);
+
+        // Flag pole
+        ctx.strokeStyle = '#180D07';
+        ctx.lineWidth = 1.8 * invZoom;
+        ctx.beginPath();
+        ctx.moveTo(x - 15 * invZoom, y + 6 * invZoom);
+        ctx.lineTo(x - 15 * invZoom, y - 13 * invZoom);
+        ctx.stroke();
+
+        // Pennant
+        ctx.beginPath();
+        ctx.moveTo(x - 15 * invZoom, y - 13 * invZoom);
+        ctx.lineTo(x + 2 * invZoom, y - 9 * invZoom);
+        ctx.lineTo(x - 15 * invZoom, y - 5 * invZoom);
+        ctx.closePath();
+        ctx.fillStyle = isPlayer ? '#B8332A' : '#3A2E25';
+        ctx.fill();
+        ctx.strokeStyle = '#DFBE6F';
+        ctx.lineWidth = 0.8 * invZoom;
+        ctx.stroke();
+
+        // Troop pill
+        drawRoundedRectPath(ctx, x - 12 * invZoom, y - 3 * invZoom, 34 * invZoom, 13 * invZoom, 3 * invZoom);
+        ctx.fillStyle = isPlayer ? '#8E2920' : '#2C221A';
+        ctx.fill();
+        ctx.strokeStyle = '#DFBE6F';
+        ctx.lineWidth = 1 * invZoom;
+        ctx.stroke();
+
+        ctx.font = `700 ${(7.5 * invZoom).toFixed(2)}px "JetBrains Mono", monospace`;
+        ctx.fillStyle = '#FBF4E2';
+        ctx.fillText(String(totalMen), x + 5 * invZoom, y + 3.8 * invZoom);
+
+        if (army.siegingCountyId) {
+          drawRoundedRectPath(ctx, x - 12 * invZoom, y + 12 * invZoom, 34 * invZoom, 4 * invZoom, 1.5 * invZoom);
+          ctx.fillStyle = '#1A110B';
+          ctx.fill();
+          const barW = Math.max(2, (army.siegeProgress / 100) * 33) * invZoom;
+          drawRoundedRectPath(ctx, x - 11.5 * invZoom, y + 12.5 * invZoom, barW, 3 * invZoom, 1 * invZoom);
+          ctx.fillStyle = '#DFBE6F';
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Illuminated Portolan Compass Rose at (56, 548)
+    ctx.save();
+    ctx.translate(56, 548);
+    ctx.globalAlpha = 0.88;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(38, 26, 17, 0.6)';
+    ctx.fill();
+    ctx.strokeStyle = '#DFBE6F';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+    ctx.strokeStyle = '#8D6838';
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+    ctx.restore();
+
+    const drawSpike = (pts: [number, number][], fill: string) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = '#140C07';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    };
+    drawSpike([[0, -24], [4, -4], [0, -8], [-4, -4]], '#C9442E');
+    drawSpike([[0, 24], [4, 4], [0, 8], [-4, 4]], '#DECBA9');
+    drawSpike([[24, 0], [4, 4], [8, 0], [4, -4]], '#DECBA9');
+    drawSpike([[-24, 0], [-4, 4], [-8, 0], [-4, -4]], '#DECBA9');
+
+    ctx.font = '700 7.5px Cinzel, Georgia, serif';
+    ctx.fillStyle = '#FFF2D6';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('N', 0, -27);
+    ctx.restore();
+  }, [
+    renderBaseWorld,
+    hoveredCountyObj,
+    selectedCountyObj,
+    countyPath2Ds,
+    landPath2D,
+    isWesteros,
+    mapMode,
+    state.tradeRoutes,
+    state.tradePosts,
+    state.armies,
+    state.playerId,
+    state.characters,
+    state.dynasties,
+    state.noFaithSystem,
+    state.greatHolyWar,
+    atlas,
+    realmCentroids,
+    isStartPicker,
+    highlightTier,
+    countiesList,
+    selectedCountyId,
+    hoveredCountyId,
+    raisedNeighborSet,
+    topLiegeByCounty,
+    plagueCountySet,
+    onOrderArmyMove,
+  ]);
+
+  drawFrameRef.current = drawFrame;
+
+  const scheduleDraw = useCallback(() => {
+    if (rafDrawRef.current !== null) return;
+    rafDrawRef.current = window.requestAnimationFrame(() => {
+      rafDrawRef.current = null;
+      drawFrameRef.current();
+    });
+  }, []);
+
+  // Redraw when visual map state changes
+  useEffect(() => {
+    scheduleDraw();
+  }, [drawFrame, scheduleDraw]);
+
+  // Trigger crisp redraw once offline fonts finish loading
+  useEffect(() => {
+    if (typeof document === 'undefined' || !('fonts' in document)) return;
+    let alive = true;
+    document.fonts.ready.then(() => {
+      if (!alive) return;
+      scheduleDraw();
+    });
+    return () => {
+      alive = false;
+    };
+  }, [scheduleDraw]);
+
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+      if (rafDrawRef.current !== null) window.cancelAnimationFrame(rafDrawRef.current);
+    };
+  }, []);
+
+  const applyTransformLive = (
+    nextZoom: number,
+    nextPanX: number,
+    nextPanY: number,
+    commitMode: 'immediate' | 'debounced' | 'none' = 'none'
+  ) => {
+    viewRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+    scheduleDraw();
+
+    if (commitMode === 'immediate') {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      setZoomUi(nextZoom);
+      return;
+    }
+
+    if (commitMode === 'debounced') {
+      isWheelingRef.current = true;
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+      }
+      commitTimerRef.current = window.setTimeout(() => {
+        commitTimerRef.current = null;
+        isWheelingRef.current = false;
+        setZoomUi(viewRef.current.zoom);
+        scheduleDraw();
+      }, 130);
+    }
+  };
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = (w: number, h: number) => {
+      if (w < 10 || h < 10) return;
+      containerSizeRef.current = { width: w, height: h };
+      setIsPortrait(h > w * 1.05);
+      setContainerMeasured(true);
+      scheduleDraw();
+    };
+    const rect = el.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateSize(entry.contentRect.width, entry.contentRect.height);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [scheduleDraw]);
+
+  // Auto-switch Overview tab on religion/culture mode
+  useEffect(() => {
+    if (mapMode === 'religion' && !state.noFaithSystem) {
+      setOverviewTab('religion');
+      setOverviewOpen(true);
+      setMenuOpen(false);
+      setControlsOpen(false);
+    } else if (mapMode === 'culture') {
+      setOverviewTab('culture');
+      setOverviewOpen(true);
+      setMenuOpen(false);
+      setControlsOpen(false);
+    }
+  }, [mapMode, state.noFaithSystem]);
+
+  useEffect(() => {
+    if (state.noFaithSystem && overviewTab === 'religion') {
+      setOverviewTab('culture');
+      setHighlightedTraitKey(null);
+    }
+  }, [state.noFaithSystem, overviewTab]);
+
+  const getMinZoom = () => {
+    const { width, height } = containerSizeRef.current;
+    return height > width * 1.05 ? 0.92 : 0.96;
+  };
+
+  const clampPan = (px: number, py: number, z: number) => {
+    const { width, height } = containerSizeRef.current;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
+    const visW = width / coverScale;
+    const visH = height / coverScale;
+    const maxPanX = Math.max(0, (WORLD_W * z - visW) * 0.5 + 90);
+    const maxPanY = Math.max(0, (WORLD_H * z - visH) * 0.5 + 70);
+    return {
+      x: Math.max(-maxPanX, Math.min(maxPanX, px)),
+      y: Math.max(-maxPanY, Math.min(maxPanY, py)),
+    };
+  };
+
+  const zoomAtOffset = (nextZoomRaw: number, ox: number, oy: number, commitMode: 'immediate' | 'debounced' = 'immediate') => {
+    const { zoom: prevZ, panX: prevPanX, panY: prevPanY } = viewRef.current;
+    const { width, height } = containerSizeRef.current;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
+    const minZ = getMinZoom();
+    const nextZ = Math.max(minZ, Math.min(8.0, Number(nextZoomRaw.toFixed(3))));
+    const svgRelX = (ox / coverScale - prevPanX) / prevZ;
+    const svgRelY = (oy / coverScale - prevPanY) / prevZ;
+    const clamped = clampPan(
+      ox / coverScale - svgRelX * nextZ,
+      oy / coverScale - svgRelY * nextZ,
+      nextZ
+    );
+    applyTransformLive(nextZ, clamped.x, clamped.y, commitMode);
+  };
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const ox = e.clientX - rect.left - rect.width * 0.5;
+      const oy = e.clientY - rect.top - rect.height * 0.5;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      zoomAtOffset(viewRef.current.zoom * factor, ox, oy, 'debounced');
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const focusOnCoords = (xy: [number, number], targetZoom = 3.2) => {
+    const z = Math.max(getMinZoom(), Math.min(8.0, targetZoom));
+    const clamped = clampPan((WORLD_CX - xy[0]) * z, (WORLD_CY - xy[1]) * z, z);
+    applyTransformLive(z, clamped.x, clamped.y, 'immediate');
+  };
+
+  const focusOnLonLat = (lonLat: [number, number], targetZoom: number) => {
+    const pt = projection(lonLat) as [number, number] | null;
+    if (pt) focusOnCoords(pt, targetZoom);
+  };
+
   const zoomToFocusTerritory = () => {
     if (!focusBounds) {
       const cap = state.characters[state.playerId]?.capitalCountyId;
@@ -741,7 +1808,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       return;
     }
     const { width, height } = containerSizeRef.current;
-    const coverScale = Math.max(width / 1000, height / 620) || 1;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
     const visW = width / coverScale;
     const visH = height / coverScale;
     const fitZ = Math.min(visW / focusBounds.w, visH / focusBounds.h);
@@ -749,7 +1816,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     focusOnCoords([focusBounds.cx, focusBounds.cy], targetZ);
   };
 
-  // Re-frame cleanly when switching eras inside the start picker (e.g. Eurasia <-> Westeros)
   const prevEraRef = useRef(state.eraId);
   useEffect(() => {
     if (prevEraRef.current !== state.eraId) {
@@ -758,7 +1824,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     }
   }, [state.eraId]);
 
-  // Smart initial camera framing once real container dimensions are measured
   useEffect(() => {
     if (!containerMeasured || didInitFrameRef.current) return;
     const el = containerRef.current;
@@ -769,7 +1834,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     const portraitNow = rect.height > rect.width * 1.05;
     if (isWesteros) {
       const z = portraitNow ? 1.02 : 1.06;
-      const clamped = clampPan((500 - 495) * z, (310 - 315) * z, z);
+      const clamped = clampPan((WORLD_CX - 495) * z, (WORLD_CY - 315) * z, z);
       applyTransformLive(z, clamped.x, clamped.y, 'immediate');
       return;
     }
@@ -778,18 +1843,16 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       return;
     }
     if (isStartPicker) {
-      // Frame Western/Central Europe & Mediterranean edge-to-edge on portrait screens
       const euPt = projection([11, 46.5]) as [number, number] | null;
       if (euPt) {
         const z = 1.05;
-        const clamped = clampPan((500 - euPt[0]) * z, (310 - euPt[1]) * z, z);
+        const clamped = clampPan((WORLD_CX - euPt[0]) * z, (WORLD_CY - euPt[1]) * z, z);
         applyTransformLive(z, clamped.x, clamped.y, 'immediate');
       } else {
         applyTransformLive(1.0, 0, 0, 'immediate');
       }
       return;
     }
-    // In-game portrait: immediately zoom cleanly into player's territory & neighbors
     zoomToFocusTerritory();
   }, [containerMeasured, isPortrait, isStartPicker, isWesteros, state.eraId]);
 
@@ -798,7 +1861,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
     if (preset <= 1.08) {
       if (isWesteros) {
         const z = isPortrait ? Math.max(getMinZoom(), 1.02) : 1.06;
-        const clamped = clampPan((500 - 495) * z, (310 - 315) * z, z);
+        const clamped = clampPan((WORLD_CX - 495) * z, (WORLD_CY - 315) * z, z);
         applyTransformLive(z, clamped.x, clamped.y, 'immediate');
         return;
       }
@@ -806,7 +1869,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
         const euPt = projection([11, 46.5]) as [number, number] | null;
         if (euPt) {
           const z = Math.max(getMinZoom(), 1.0);
-          const clamped = clampPan((500 - euPt[0]) * z, (310 - euPt[1]) * z, z);
+          const clamped = clampPan((WORLD_CX - euPt[0]) * z, (WORLD_CY - euPt[1]) * z, z);
           applyTransformLive(z, clamped.x, clamped.y, 'immediate');
           return;
         }
@@ -819,8 +1882,248 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       (state.characters[state.playerId]?.capitalCountyId &&
         atlas.counties[state.characters[state.playerId].capitalCountyId!]?.capXY) ||
       (focusBounds ? ([focusBounds.cx, focusBounds.cy] as [number, number]) : null) ||
-      ([500, 310] as [number, number]);
+      ([WORLD_CX, WORLD_CY] as [number, number]);
     focusOnCoords(anchorCounty, preset);
+  };
+
+  // Convert screen pointer coords to world coordinates (0..1000 x 0..620)
+  const screenToWorld = (clientX: number, clientY: number): [number, number] | null => {
+    const el = containerRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const ox = clientX - rect.left;
+    const oy = clientY - rect.top;
+    const { width, height } = containerSizeRef.current;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
+    const { zoom: z, panX, panY } = viewRef.current;
+    const wx = (ox - width * 0.5 - panX * coverScale) / (coverScale * z) + WORLD_CX;
+    const wy = (oy - height * 0.5 - panY * coverScale) / (coverScale * z) + WORLD_CY;
+    return [wx, wy];
+  };
+
+  // Fast pixel-accurate hit testing in world coordinates
+  const hitTestWorld = (wx: number, wy: number): { kind: 'march' | 'county'; countyId: string } | null => {
+    // 1. Check clickable March badges first
+    for (const r of marchHitRectsRef.current) {
+      if (wx >= r.minX && wx <= r.maxX && wy >= r.minY && wy <= r.maxY) {
+        return { kind: 'march', countyId: r.countyId };
+      }
+    }
+
+    // 2. Generous thumb-friendly seat dot hit radius
+    const invZoom = 1 / Math.pow(Math.max(0.8, viewRef.current.zoom), 0.72);
+    const dotHitSq = Math.pow(9 * invZoom, 2);
+    let bestDotId: string | null = null;
+    let bestDotDist = dotHitSq;
+    for (const c of countiesList) {
+      const geo = atlas.counties[c.id];
+      if (!geo) continue;
+      const dx = wx - geo.capXY[0];
+      const dy = wy - geo.capXY[1];
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestDotDist) {
+        bestDotDist = d2;
+        bestDotId = c.id;
+      }
+    }
+    if (bestDotId) return { kind: 'county', countyId: bestDotId };
+
+    // 3. Exact Path2D polygon check clipped to coastline (skip ocean clicks!)
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (landPath2D && !ctx.isPointInPath(landPath2D, wx, wy)) {
+      ctx.restore();
+      return null;
+    }
+
+    let hitId: string | null = null;
+    for (const c of countiesList) {
+      const bb = countyBBoxes[c.id];
+      if (!bb || wx < bb.minX || wx > bb.maxX || wy < bb.minY || wy > bb.maxY) continue;
+      const p2d = countyPath2Ds[c.id];
+      if (p2d && ctx.isPointInPath(p2d, wx, wy)) {
+        hitId = c.id;
+        break;
+      }
+    }
+    ctx.restore();
+    return hitId ? { kind: 'county', countyId: hitId } : null;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    didDragRef.current = false;
+    isDraggingRef.current = true;
+
+    const { width, height } = containerSizeRef.current;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
+    const rect = containerRef.current?.getBoundingClientRect();
+
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 1) {
+      dragOriginRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        origPanX: viewRef.current.panX,
+        origPanY: viewRef.current.panY,
+        pinchDist: 0,
+        origZoom: viewRef.current.zoom,
+        anchorWorldX: WORLD_CX,
+        anchorWorldY: WORLD_CY,
+      };
+    } else if (pts.length === 2) {
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      const ox = rect ? midX - rect.left - rect.width * 0.5 : 0;
+      const oy = rect ? midY - rect.top - rect.height * 0.5 : 0;
+      const { zoom: z, panX, panY } = viewRef.current;
+      dragOriginRef.current = {
+        clientX: midX,
+        clientY: midY,
+        origPanX: panX,
+        origPanY: panY,
+        pinchDist: dist,
+        origZoom: z,
+        anchorWorldX: (ox / coverScale - panX) / z + WORLD_CX,
+        anchorWorldY: (oy / coverScale - panY) / z + WORLD_CY,
+      };
+      if (canvasRef.current) canvasRef.current.style.cursor = 'grabbing';
+      didDragRef.current = true;
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // Desktop hover update when not dragging
+    if (!pointersRef.current.has(e.pointerId)) {
+      if (e.pointerType !== 'touch' && !isDraggingRef.current) {
+        const w = screenToWorld(e.clientX, e.clientY);
+        if (w) {
+          const hit = hitTestWorld(w[0], w[1]);
+          const nextHover = hit ? hit.countyId : null;
+          setHoveredCountyId((prev) => (prev === nextHover ? prev : nextHover));
+        }
+      }
+      return;
+    }
+    if (!dragOriginRef.current) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const { width, height } = containerSizeRef.current;
+    const coverScale = Math.max(width / WORLD_W, height / WORLD_H) || 1;
+    const cssToSvg = 1 / coverScale;
+
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length >= 2 && dragOriginRef.current.pinchDist > 0) {
+      if (!didDragRef.current) {
+        didDragRef.current = true;
+        if (canvasRef.current) canvasRef.current.style.cursor = 'grabbing';
+      }
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      const nextZ = Number(
+        Math.max(getMinZoom(), Math.min(8.0, dragOriginRef.current.origZoom * (dist / dragOriginRef.current.pinchDist))).toFixed(3)
+      );
+      const rect = containerRef.current?.getBoundingClientRect();
+      const ox = rect ? midX - rect.left - rect.width * 0.5 : 0;
+      const oy = rect ? midY - rect.top - rect.height * 0.5 : 0;
+      const clamped = clampPan(
+        ox / coverScale - nextZ * (dragOriginRef.current.anchorWorldX - WORLD_CX),
+        oy / coverScale - nextZ * (dragOriginRef.current.anchorWorldY - WORLD_CY),
+        nextZ
+      );
+      applyTransformLive(nextZ, clamped.x, clamped.y, 'none');
+      return;
+    }
+
+    const dxPx = e.clientX - dragOriginRef.current.clientX;
+    const dyPx = e.clientY - dragOriginRef.current.clientY;
+    if (!didDragRef.current && Math.hypot(dxPx, dyPx) > 5) {
+      didDragRef.current = true;
+      if (canvasRef.current) {
+        canvasRef.current.style.cursor = 'grabbing';
+        try {
+          canvasRef.current.setPointerCapture(e.pointerId);
+          capturedPointerIdRef.current = e.pointerId;
+        } catch {
+          // Ignore synthetic pointer capture failure
+        }
+      }
+    }
+    if (didDragRef.current) {
+      const clamped = clampPan(
+        dragOriginRef.current.origPanX + dxPx * cssToSvg,
+        dragOriginRef.current.origPanY + dyPx * cssToSvg,
+        viewRef.current.zoom
+      );
+      applyTransformLive(viewRef.current.zoom, clamped.x, clamped.y, 'none');
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const wasTracked = pointersRef.current.has(e.pointerId);
+    pointersRef.current.delete(e.pointerId);
+    if (capturedPointerIdRef.current === e.pointerId && canvasRef.current) {
+      try {
+        canvasRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // Already released
+      }
+      capturedPointerIdRef.current = null;
+    }
+
+    const remaining = Array.from(pointersRef.current.values());
+    if (remaining.length === 1) {
+      dragOriginRef.current = {
+        clientX: remaining[0].x,
+        clientY: remaining[0].y,
+        origPanX: viewRef.current.panX,
+        origPanY: viewRef.current.panY,
+        pinchDist: 0,
+        origZoom: viewRef.current.zoom,
+        anchorWorldX: WORLD_CX,
+        anchorWorldY: WORLD_CY,
+      };
+      return;
+    }
+
+    if (remaining.length === 0) {
+      const hadDragged = didDragRef.current;
+      dragOriginRef.current = null;
+      isDraggingRef.current = false;
+      if (canvasRef.current) canvasRef.current.style.cursor = 'grab';
+      if (hadDragged) {
+        applyTransformLive(viewRef.current.zoom, viewRef.current.panX, viewRef.current.panY, 'immediate');
+        didDragRef.current = false;
+      } else if (wasTracked && e.type === 'pointerup') {
+        didDragRef.current = false;
+        const w = screenToWorld(e.clientX, e.clientY);
+        if (w) {
+          const hit = hitTestWorld(w[0], w[1]);
+          if (hit) {
+            if (hit.kind === 'march' && onOrderArmyMove) {
+              onOrderArmyMove(hit.countyId);
+            } else {
+              const now = performance.now();
+              const isDouble =
+                lastTapRef.current.countyId === hit.countyId && now - lastTapRef.current.time < 320;
+              lastTapRef.current = { time: now, countyId: hit.countyId };
+              onSelectCounty(hit.countyId);
+              if (isDouble && atlas.counties[hit.countyId]) {
+                focusOnCoords(atlas.counties[hit.countyId].capXY, 3.8);
+              }
+            }
+          }
+        }
+      } else {
+        didDragRef.current = false;
+      }
+    }
   };
 
   const searchMatches = useMemo(() => {
@@ -842,259 +2145,9 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       .slice(0, 8);
   }, [searchQuery, countiesList, state.characters]);
 
-  const playerArmy = useMemo(
-    () => Object.values(state.armies).find((a) => a.ownerId === state.playerId),
-    [state.armies, state.playerId]
-  );
-  const raisedNeighborSet = useMemo(() => {
-    if (!playerArmy?.isRaised) return new Set<string>();
-    const c = state.counties[playerArmy.countyId];
-    return new Set(c ? c.neighbors : []);
-  }, [playerArmy?.isRaised, playerArmy?.countyId, state.counties]);
-
-  const selectedCountyObj = selectedCountyId ? state.counties[selectedCountyId] : null;
-  const hoveredCountyObj = hoveredCountyId ? state.counties[hoveredCountyId] : null;
-  const selectedTopLiegeId = selectedCountyObj ? topLiegeByCounty[selectedCountyObj.id] : null;
-
-  const isCountyInHighlightedTier = (county: County): boolean => {
-    if (!selectedCountyObj) return false;
-    if (!isStartPicker) return county.id === selectedCountyObj.id || county.duchyId === selectedCountyObj.duchyId;
-    if (highlightTier === 'county') return county.id === selectedCountyObj.id;
-    if (highlightTier === 'duchy') return county.duchyId === selectedCountyObj.duchyId;
-    if (highlightTier === 'kingdom') return county.deJureKingdomId === selectedCountyObj.deJureKingdomId;
-    return topLiegeByCounty[county.id] === selectedTopLiegeId || county.deJureEmpireId === selectedCountyObj.deJureEmpireId;
-  };
-
-  const getCountyFill = (county: County): string => {
-    if (mapMode === 'county') {
-      return adjustHex(hashColor(county.id), county.id + '_c', 11);
-    }
-    if (mapMode === 'duchy') {
-      return adjustHex(hashColor(county.duchyId), county.id, 4);
-    }
-    if (mapMode === 'kingdom') {
-      const base = KINGDOM_COLORS[county.deJureKingdomId] || hashColor(county.deJureKingdomId);
-      return adjustHex(base, county.duchyId, 3);
-    }
-    if (mapMode === 'empire') {
-      const base = EMPIRE_COLORS[county.deJureEmpireId] || hashColor(county.deJureEmpireId);
-      return adjustHex(base, county.deJureKingdomId, 3);
-    }
-    if (mapMode === 'realm') {
-      const topId = topLiegeByCounty[county.id];
-      const topChar = state.characters[topId];
-      const dyn = topChar ? state.dynasties[topChar.dynastyId] : null;
-      const base = dyn?.color || hashColor(topId);
-      return adjustHex(base, county.id, 4);
-    }
-    if (mapMode === 'trade') {
-      const comm = TRADE_COMMODITIES[getCountyTradeCommodity(county)];
-      return adjustHex(comm.color, county.id, 3);
-    }
-    if (mapMode === 'religion') {
-      return FAITH_COLORS[county.faith] || hashColor(county.faith);
-    }
-    if (mapMode === 'culture') {
-      return CULTURE_COLORS[county.culture] || hashColor(county.culture);
-    }
-    if (mapMode === 'development') {
-      return county.development >= 26
-        ? '#E0A824'
-        : county.development >= 20
-        ? '#9BBE3B'
-        : county.development >= 14
-        ? '#3E946B'
-        : county.development >= 9
-        ? '#3B6F85'
-        : '#594C42';
-    }
-    return county.control >= 90 ? '#2D8A4E' : county.control >= 75 ? '#D49828' : '#B8332A';
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    didDragRef.current = false;
-    isDraggingRef.current = true;
-
-    const { width, height } = containerSizeRef.current;
-    const coverScale = Math.max(width / 1000, height / 620) || 1;
-    const rect = containerRef.current?.getBoundingClientRect();
-
-    const pts = Array.from(pointersRef.current.values());
-    if (pts.length === 1) {
-      dragOriginRef.current = {
-        clientX: e.clientX,
-        clientY: e.clientY,
-        origPanX: viewRef.current.panX,
-        origPanY: viewRef.current.panY,
-        pinchDist: 0,
-        origZoom: viewRef.current.zoom,
-        anchorWorldX: 500,
-        anchorWorldY: 310,
-      };
-    } else if (pts.length === 2) {
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
-      const midX = (pts[0].x + pts[1].x) * 0.5;
-      const midY = (pts[0].y + pts[1].y) * 0.5;
-      const ox = rect ? midX - rect.left - rect.width * 0.5 : 0;
-      const oy = rect ? midY - rect.top - rect.height * 0.5 : 0;
-      const { zoom: z, panX, panY } = viewRef.current;
-      dragOriginRef.current = {
-        clientX: midX,
-        clientY: midY,
-        origPanX: panX,
-        origPanY: panY,
-        pinchDist: dist,
-        origZoom: z,
-        anchorWorldX: (ox / coverScale - panX) / z + 500,
-        anchorWorldY: (oy / coverScale - panY) / z + 310,
-      };
-      if (svgRef.current) svgRef.current.style.cursor = 'grabbing';
-      didDragRef.current = true;
-    }
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!pointersRef.current.has(e.pointerId) || !dragOriginRef.current) return;
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-    const { width, height } = containerSizeRef.current;
-    const coverScale = Math.max(width / 1000, height / 620) || 1;
-    const cssToSvg = 1 / coverScale;
-
-    const pts = Array.from(pointersRef.current.values());
-    if (pts.length >= 2 && dragOriginRef.current.pinchDist > 0) {
-      if (!didDragRef.current) {
-        didDragRef.current = true;
-        if (svgRef.current) svgRef.current.style.cursor = 'grabbing';
-      }
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
-      const midX = (pts[0].x + pts[1].x) * 0.5;
-      const midY = (pts[0].y + pts[1].y) * 0.5;
-      const nextZ = Number(
-        Math.max(getMinZoom(), Math.min(8.0, dragOriginRef.current.origZoom * (dist / dragOriginRef.current.pinchDist))).toFixed(3)
-      );
-      const rect = containerRef.current?.getBoundingClientRect();
-      const ox = rect ? midX - rect.left - rect.width * 0.5 : 0;
-      const oy = rect ? midY - rect.top - rect.height * 0.5 : 0;
-      const clamped = clampPan(
-        ox / coverScale - nextZ * (dragOriginRef.current.anchorWorldX - 500),
-        oy / coverScale - nextZ * (dragOriginRef.current.anchorWorldY - 310),
-        nextZ
-      );
-      applyTransformLive(nextZ, clamped.x, clamped.y, 'none');
-      return;
-    }
-
-    const dxPx = e.clientX - dragOriginRef.current.clientX;
-    const dyPx = e.clientY - dragOriginRef.current.clientY;
-    if (!didDragRef.current && Math.hypot(dxPx, dyPx) > 4.5) {
-      didDragRef.current = true;
-      if (svgRef.current) {
-        svgRef.current.style.cursor = 'grabbing';
-        try {
-          svgRef.current.setPointerCapture(e.pointerId);
-          capturedPointerIdRef.current = e.pointerId;
-        } catch {
-          // Ignore browsers that disallow capture on synthetic pointers
-        }
-      }
-    }
-    if (didDragRef.current) {
-      const dxSvg = dxPx * cssToSvg;
-      const dySvg = dyPx * cssToSvg;
-      const clamped = clampPan(
-        dragOriginRef.current.origPanX + dxSvg,
-        dragOriginRef.current.origPanY + dySvg,
-        viewRef.current.zoom
-      );
-      applyTransformLive(viewRef.current.zoom, clamped.x, clamped.y, 'none');
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    pointersRef.current.delete(e.pointerId);
-    if (capturedPointerIdRef.current === e.pointerId && svgRef.current) {
-      try {
-        svgRef.current.releasePointerCapture(e.pointerId);
-      } catch {
-        // Already released
-      }
-      capturedPointerIdRef.current = null;
-    }
-
-    const remaining = Array.from(pointersRef.current.values());
-    if (remaining.length === 1) {
-      dragOriginRef.current = {
-        clientX: remaining[0].x,
-        clientY: remaining[0].y,
-        origPanX: viewRef.current.panX,
-        origPanY: viewRef.current.panY,
-        pinchDist: 0,
-        origZoom: viewRef.current.zoom,
-        anchorWorldX: 500,
-        anchorWorldY: 310,
-      };
-      return;
-    }
-
-    if (remaining.length === 0) {
-      const hadDragged = didDragRef.current;
-      dragOriginRef.current = null;
-      isDraggingRef.current = false;
-      if (svgRef.current) svgRef.current.style.cursor = 'grab';
-      if (hadDragged) {
-        applyTransformLive(viewRef.current.zoom, viewRef.current.panX, viewRef.current.panY, 'immediate');
-        window.setTimeout(() => {
-          didDragRef.current = false;
-        }, 30);
-      } else {
-        didDragRef.current = false;
-      }
-    }
-  };
-
-  const handleCountyClick = (countyId: string) => {
-    if (didDragRef.current) return;
-    onSelectCounty(countyId);
-  };
-
-  const invZoom = 1 / Math.pow(zoom, 0.72);
-  const borderScale = 1 / Math.pow(zoom, 0.58);
-
-  const showAllCountyLabels =
-    zoom >= 1.95 ||
-    (mapMode === 'county' && zoom >= 1.2) ||
-    (isStartPicker && highlightTier === 'county' && zoom >= 1.25);
-
   const modeList: MapMode[] = state.noFaithSystem
     ? ['realm', 'empire', 'kingdom', 'duchy', 'county', 'trade', 'culture', 'development', 'control']
     : ['realm', 'empire', 'kingdom', 'duchy', 'county', 'trade', 'religion', 'culture', 'development', 'control'];
-
-  // Dynamic border contrast settings depending on active MapMode
-  const countyBorderWidth = (mapMode === 'county' ? 1.25 : 0.7) * borderScale;
-  const countyBorderOpacity = mapMode === 'county' ? 0.88 : mapMode === 'duchy' ? 0.42 : zoom >= 1.3 ? 0.52 : 0.35;
-  const duchyBorderWidth = (mapMode === 'duchy' ? 2.9 : mapMode === 'county' ? 2.35 : 1.95) * borderScale;
-  const kingdomBorderWidth = (mapMode === 'kingdom' ? 3.2 : 2.4) * borderScale;
-  const empireBorderWidth = (mapMode === 'empire' ? 3.9 : 2.85) * borderScale;
-
-  // Compute regional labels to show based on MapMode & Zoom
-  const macroLabels = useMemo(() => {
-    if (showAllCountyLabels) return [];
-    if (mapMode === 'empire') {
-      return zoom >= 2.1 ? atlas.kingdomCentroids : atlas.empireCentroids;
-    }
-    if (mapMode === 'kingdom') {
-      return zoom >= 1.8 ? atlas.duchyCentroids : atlas.kingdomCentroids;
-    }
-    if (mapMode === 'duchy') {
-      return atlas.duchyCentroids;
-    }
-    if (mapMode === 'realm') {
-      return zoom >= 1.6 ? atlas.duchyCentroids : realmCentroids;
-    }
-    return zoom >= 1.55 ? atlas.duchyCentroids : atlas.kingdomCentroids;
-  }, [showAllCountyLabels, mapMode, zoom, atlas, realmCentroids]);
 
   return (
     <div
@@ -1102,7 +2155,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       style={{ touchAction: 'none', overscrollBehavior: 'contain' }}
       className="relative w-full h-full min-h-[340px] rounded-2xl overflow-hidden border-2 border-[#7A5328] bg-[radial-gradient(circle_at_44%_46%,#6B8B8F_0%,#4F6D72_55%,#354C52_100%)] shadow-2xl select-none"
     >
-      {/* Top-Left Collapsible Map Menu Toggle (Keeps map unobstructed!) */}
+      {/* Top-Left Collapsible Map Menu Toggle */}
       <div className="absolute top-2 left-2 z-20 flex flex-col gap-1.5 max-w-[calc(100%-16px)]">
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
@@ -1140,7 +2193,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
 
         {menuOpen && (
           <div className="w-[min(18rem,calc(100vw-2.25rem))] max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl bg-[#1A110B]/96 border border-[#C89B3C] shadow-2xl p-2.5 space-y-2.5 text-[#FBF4E2]">
-            {/* Map Modes Grid */}
             <div className="space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#DFBE6F]">Map Mode</div>
               <div className="grid grid-cols-2 gap-1">
@@ -1164,7 +2216,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
               </div>
             </div>
 
-            {/* Search */}
             <div className="relative">
               <div className="flex items-center bg-[#25180F] border border-[#6E4F2C] rounded-lg px-2 py-1 text-xs text-[#FBF4E2]">
                 <Search className="w-3.5 h-3.5 text-[#DFBE6F] shrink-0 mr-1.5" />
@@ -1212,7 +2263,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
               )}
             </div>
 
-            {/* Region Jumps */}
             <div className="space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#DFBE6F]">Jump to Region</div>
               <div className="flex flex-wrap gap-1">
@@ -1231,7 +2281,6 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
               </div>
             </div>
 
-            {/* Overview Drawer Button */}
             <button
               onClick={() => {
                 setOverviewOpen(true);
@@ -1306,7 +2355,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
             aria-label="Zoom & View Controls"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{Math.round(zoom * 100)}%</span>
+            <span>{Math.round(zoomUi * 100)}%</span>
           </button>
         </div>
 
@@ -1382,7 +2431,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
         )}
       </div>
 
-      {/* Cultural & Religious Overview Drawer (contained cleanly, never overlaps top bar or status pill) */}
+      {/* Cultural & Religious Overview Drawer */}
       {overviewOpen && (
         <div className="absolute right-2 left-2 sm:left-auto bottom-11 z-30 sm:w-80 max-h-[min(320px,calc(100%-5.5rem))] flex flex-col rounded-xl bg-[#1A110B]/96 border border-[#C89B3C] shadow-2xl overflow-hidden text-[#FBF4E2]">
           <div className="flex items-center justify-between px-3 py-2 border-b border-[#4B3420] bg-[#241810]">
@@ -1560,13 +2609,11 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
         </div>
       )}
 
-      {/* Illuminated Portolan SVG Atlas (full-bleed edge-to-edge at every zoom level) */}
-      <svg
-        ref={svgRef}
-        viewBox="0 0 1000 620"
-        preserveAspectRatio="xMidYMid slice"
+      {/* High-Speed GPU-Accelerated HTML5 Canvas Map (60–120 FPS, zero SVG DOM overhead) */}
+      <canvas
+        ref={canvasRef}
         style={{ touchAction: 'none', cursor: 'grab' }}
-        className="absolute inset-0 z-0 w-full h-full touch-none"
+        className="absolute inset-0 z-0 w-full h-full block touch-none"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1575,605 +2622,7 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
           handlePointerUp(e);
           if (e.pointerType !== 'touch') setHoveredCountyId(null);
         }}
-      >
-        <defs>
-          <clipPath id={clipPathId}>
-            <path d={landPath} />
-          </clipPath>
-          <pattern id="occupiedHatch400" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
-            <line x1="0" y1="0" x2="0" y2="6" stroke="#180D07" strokeWidth="2.2" opacity="0.65" />
-          </pattern>
-          <pattern id="terraIncognitaHatch" width="8" height="8" patternTransform="rotate(-35 0 0)" patternUnits="userSpaceOnUse">
-            <rect width="8" height="8" fill="#8C7757" />
-            <line x1="0" y1="0" x2="0" y2="8" stroke="#6E5B40" strokeWidth="1.2" opacity="0.45" />
-          </pattern>
-        </defs>
-
-        <g
-          ref={viewportGroupRef}
-          transform={`translate(500, 310) translate(${pan.x.toFixed(1)}, ${pan.y.toFixed(1)}) scale(${zoom.toFixed(3)}) translate(-500, -310)`}
-        >
-          {/* Portolan Radiating Rhumb Navigation Lines */}
-          <g stroke="#293C40" strokeWidth={0.55 * borderScale} opacity="0.42" pointerEvents="none">
-            {[0, 22.5, 45, 67.5, 90, 112.5, 135, 157.5].map((deg) => {
-              const rad = (deg * Math.PI) / 180;
-              return (
-                <g key={deg}>
-                  <line
-                    x1={105 - Math.cos(rad) * 750}
-                    y1={420 - Math.sin(rad) * 750}
-                    x2={105 + Math.cos(rad) * 750}
-                    y2={420 + Math.sin(rad) * 750}
-                  />
-                  <line
-                    x1={610 - Math.cos(rad) * 750}
-                    y1={390 - Math.sin(rad) * 750}
-                    x2={610 + Math.cos(rad) * 750}
-                    y2={390 + Math.sin(rad) * 750}
-                  />
-                </g>
-              );
-            })}
-          </g>
-
-          {/* Antique Sea Graticule */}
-          <path d={graticulePath} fill="none" stroke="#85A1A3" strokeWidth={0.45 * borderScale} strokeOpacity="0.28" />
-
-          {/* Coastal Portolan Ripples / Bathymetry Contours */}
-          <path d={landPath} fill="none" stroke="#365055" strokeWidth={12 * borderScale} strokeLinejoin="round" opacity="0.55" pointerEvents="none" />
-          <path d={landPath} fill="none" stroke="#82A3A6" strokeWidth={4.5 * borderScale} strokeLinejoin="round" opacity="0.42" pointerEvents="none" />
-
-          {/* Decorative Unplayable Western Essos across the Narrow Sea (AGOT) */}
-          {isWesteros && (
-            <g pointerEvents="none">
-              <path d={ESSOS_COAST_PATH} fill="none" stroke="#365055" strokeWidth={10 * borderScale} strokeLinejoin="round" opacity="0.5" />
-              <path d={ESSOS_COAST_PATH} fill="url(#terraIncognitaHatch)" stroke="#24150A" strokeWidth={1.25 * borderScale} opacity="0.88" />
-              <text x="885" y="340" fontFamily="Cinzel, serif" fontStyle="italic" fontSize={11 * invZoom} fill="#E6D2AE" opacity="0.65" textAnchor="middle" letterSpacing="4">
-                ESSOS
-              </text>
-              <text x="855" y="366" fontFamily="Cinzel, serif" fontStyle="italic" fontSize={6.8 * invZoom} fill="#D9C39A" opacity="0.6" textAnchor="middle" letterSpacing="1.8">
-                FREE CITIES
-              </text>
-            </g>
-          )}
-
-          {/* Shaded Unplayable Outer Wasteland Base (No Bright White Glare) */}
-          <path d={landPath} fill="url(#terraIncognitaHatch)" stroke="#24150A" strokeWidth={1.2 * borderScale} />
-
-          {/* Saturated Organic Voronoi Provinces Clipped Cleanly to Coastlines */}
-          <g clipPath={`url(#${clipPathId})`}>
-            {countiesList.map((county) => {
-              const geo = atlas.counties[county.id];
-              if (!geo?.pathD) return null;
-              const isSelected = county.id === selectedCountyId;
-              const isTierLit = isCountyInHighlightedTier(county);
-              const fillCol = getCountyFill(county);
-
-              const matchesFilter =
-                !highlightedTraitKey ||
-                (highlightedTraitKey.kind === 'religion' && county.faith === highlightedTraitKey.value) ||
-                (highlightedTraitKey.kind === 'culture' && county.culture === highlightedTraitKey.value);
-
-              const inFocus = !focusMode || focusCountySet.has(county.id);
-              let fillOpacity = 0.93;
-              if (!matchesFilter) {
-                fillOpacity = 0.36;
-              } else if (!inFocus) {
-                fillOpacity = 0.56;
-              } else if (isSelected) {
-                fillOpacity = 1.0;
-              } else if (isTierLit) {
-                fillOpacity = 0.97;
-              } else if (isStartPicker && selectedCountyObj) {
-                fillOpacity = 0.85;
-              }
-
-              return (
-                <g
-                  key={county.id}
-                  onPointerEnter={(e) => {
-                    if (e.pointerType !== 'touch' && !isDraggingRef.current) setHoveredCountyId(county.id);
-                  }}
-                  onPointerLeave={(e) => {
-                    if (e.pointerType !== 'touch') {
-                      setHoveredCountyId((prev) => (prev === county.id ? null : prev));
-                    }
-                  }}
-                  onClick={() => handleCountyClick(county.id)}
-                  onDoubleClick={() => {
-                    if (didDragRef.current) return;
-                    onSelectCounty(county.id);
-                    focusOnCoords(geo.capXY, 3.8);
-                  }}
-                  className="cursor-pointer"
-                >
-                  <path
-                    d={geo.pathD}
-                    fill={fillCol}
-                    fillOpacity={fillOpacity}
-                    stroke={fillCol}
-                    strokeWidth={0.55 * borderScale}
-                    strokeOpacity={fillOpacity}
-                    strokeLinejoin="round"
-                  />
-                  {!isStartPicker && county.occupiedByWarId && (
-                    <path d={geo.pathD} fill="url(#occupiedHatch400)" pointerEvents="none" />
-                  )}
-                </g>
-              );
-            })}
-
-            {hoveredCountyObj && atlas.counties[hoveredCountyObj.id]?.pathD && (
-              <path
-                d={atlas.counties[hoveredCountyObj.id].pathD}
-                fill="#FFFDF2"
-                fillOpacity="0.12"
-                pointerEvents="none"
-              />
-            )}
-
-            {/* Micro-Terrain Illustrations per County */}
-            <g pointerEvents="none" opacity="0.4" stroke="#1E120A" fill="none">
-              {countiesList.map((county) => {
-                const geo = atlas.counties[county.id];
-                if (!geo) return null;
-                const [cx, cy] = geo.capXY;
-                if (county.terrain === 'forest') {
-                  return (
-                    <g key={`trn_${county.id}`} transform={`translate(${cx + 7}, ${cy + 5})`}>
-                      <polygon points="0,-4 2.5,1 -2.5,1" fill="#183016" stroke="none" />
-                      <polygon points="4,-2.5 6.2,1.5 1.8,1.5" fill="#183016" stroke="none" />
-                    </g>
-                  );
-                }
-                if (county.terrain === 'hills') {
-                  return (
-                    <path
-                      key={`trn_${county.id}`}
-                      d={`M ${cx - 8} ${cy + 6} Q ${cx - 4} ${cy + 2} ${cx} ${cy + 6} Q ${cx + 4} ${cy + 2} ${cx + 8} ${cy + 6}`}
-                      strokeWidth={0.8 * borderScale}
-                    />
-                  );
-                }
-                return null;
-              })}
-            </g>
-
-            {/* Major Illuminated Mountain Chains */}
-            <g pointerEvents="none" opacity="0.62">
-              {mountainNodes.map((m, idx) => (
-                <g key={idx} transform={`translate(${m.x}, ${m.y}) scale(${1 / Math.pow(zoom, 0.55)})`}>
-                  <polygon points="-4,3 0,-4 4,3" fill="#B59B74" stroke="#24150A" strokeWidth="0.7" />
-                  <polygon points="0,-4 4,3 0.5,3" fill="#634B31" />
-                </g>
-              ))}
-            </g>
-
-            {/* Historical Rivers */}
-            {riverPaths.map((d, i) => (
-              <path
-                key={i}
-                d={d}
-                fill="none"
-                stroke="#2E6B84"
-                strokeWidth={1.65 * borderScale}
-                strokeLinecap="round"
-                opacity="0.88"
-                pointerEvents="none"
-              />
-            ))}
-
-            {/* 4-Tier High-Contrast Hierarchical Borders */}
-            <g pointerEvents="none">
-              {/* Layer 1: Inner County Borders inside every Duchy (batched into 1 path) */}
-              {sameDuchyJoinedD && (
-                <path
-                  d={sameDuchyJoinedD}
-                  fill="none"
-                  stroke="#120A05"
-                  strokeOpacity={countyBorderOpacity}
-                  strokeWidth={countyBorderWidth}
-                  strokeDasharray={mapMode === 'county' ? undefined : '2.8 1.6'}
-                  strokeLinecap="round"
-                />
-              )}
-
-              {/* Layer 2: Duchy Outer Borders */}
-              {duchyOuterEdges.map((e) => {
-                const touchesSelectedDuchy =
-                  selectedCountyObj &&
-                  (state.counties[e.aId]?.duchyId === selectedCountyObj.duchyId ||
-                    state.counties[e.bId]?.duchyId === selectedCountyObj.duchyId);
-                return (
-                  <path
-                    key={e.key}
-                    d={e.pathD}
-                    fill="none"
-                    stroke={touchesSelectedDuchy ? '#FFE28A' : '#120A05'}
-                    strokeOpacity={touchesSelectedDuchy ? 1 : 0.9}
-                    strokeWidth={touchesSelectedDuchy ? duchyBorderWidth * 1.3 : duchyBorderWidth}
-                    strokeLinecap="round"
-                  />
-                );
-              })}
-
-              {/* Layer 3: Kingdom & Sovereign Realm Borders (memoized) */}
-              {kingdomEdges.map((e) => {
-                  const isSovDiff = topLiegeByCounty[e.aId] !== topLiegeByCounty[e.bId];
-                  const touchesSelected =
-                    selectedCountyObj &&
-                    (state.counties[e.aId]?.deJureKingdomId === selectedCountyObj.deJureKingdomId ||
-                      state.counties[e.bId]?.deJureKingdomId === selectedCountyObj.deJureKingdomId);
-                  return (
-                    <g key={`kg_${e.key}`}>
-                      <path
-                        d={e.pathD}
-                        fill="none"
-                        stroke="#0D0603"
-                        strokeOpacity={0.96}
-                        strokeWidth={isSovDiff && mapMode === 'realm' ? kingdomBorderWidth * 1.15 : kingdomBorderWidth}
-                        strokeLinecap="round"
-                      />
-                      {(mapMode === 'kingdom' || (mapMode === 'realm' && isSovDiff) || touchesSelected) && (
-                        <path
-                          d={e.pathD}
-                          fill="none"
-                          stroke={touchesSelected ? '#FFF0B3' : '#DFBE6F'}
-                          strokeOpacity={touchesSelected ? 0.92 : 0.55}
-                          strokeWidth={0.85 * borderScale}
-                          strokeLinecap="round"
-                        />
-                      )}
-                    </g>
-                  );
-                })}
-
-              {/* Layer 4: Empire Outer Borders (Double-Stroke Obsidian + Imperial Gold) */}
-              {empireOuterEdges.map((e) => (
-                <g key={`emp_${e.key}`}>
-                  <path
-                    d={e.pathD}
-                    fill="none"
-                    stroke="#0A0502"
-                    strokeOpacity={0.98}
-                    strokeWidth={empireBorderWidth}
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d={e.pathD}
-                    fill="none"
-                    stroke="#ECC968"
-                    strokeOpacity={mapMode === 'empire' ? 0.92 : 0.6}
-                    strokeWidth={1.15 * borderScale}
-                    strokeLinecap="round"
-                  />
-                </g>
-              ))}
-
-              {/* Layer 4b: Crisp Outer Frontier Borders Separating Playable Lands from Terra Incognita (batched into 1 path) */}
-              {frontierJoinedD && (
-                <path
-                  d={frontierJoinedD}
-                  fill="none"
-                  stroke="#1C1007"
-                  strokeOpacity={0.78}
-                  strokeWidth={1.65 * borderScale}
-                  strokeLinecap="round"
-                />
-              )}
-
-              {/* Highlighted Selected County & Selected Tier Border */}
-              {selectedCountyObj && atlas.counties[selectedCountyObj.id]?.pathD && (
-                <path
-                  d={atlas.counties[selectedCountyObj.id].pathD}
-                  fill="none"
-                  stroke="#FFFDF2"
-                  strokeWidth={2.5 * borderScale}
-                />
-              )}
-            </g>
-          </g>
-
-          {/* Crisp Coastline Ink Border */}
-          <path d={landPath} fill="none" stroke="#180E07" strokeWidth={1.45 * borderScale} pointerEvents="none" />
-
-          {/* The Wall — 700 ft Ice Fortress dividing the Night's Watch from Beyond the Wall */}
-          {isWesteros && (
-            <g pointerEvents="none">
-              <path d={WESTEROS_WALL_PATH} fill="none" stroke="#12212E" strokeWidth={5.2 * borderScale} strokeLinecap="round" opacity="0.85" />
-              <path d={WESTEROS_WALL_PATH} fill="none" stroke="#DCEEFF" strokeWidth={3.2 * borderScale} strokeLinecap="round" opacity="0.96" />
-              <path d={WESTEROS_WALL_PATH} fill="none" stroke="#7EC4E8" strokeWidth={1.2 * borderScale} strokeDasharray="4 2" strokeLinecap="round" opacity="0.92" />
-              <text x="488" y="96" fontFamily="Cinzel, serif" fontWeight="700" fontSize={5.8 * invZoom} fill="#E6F5FF" stroke="#10212E" strokeWidth={1.8 * invZoom} paintOrder="stroke" textAnchor="middle" letterSpacing="2">
-                THE WALL
-              </text>
-            </g>
-          )}
-
-          {/* Transcontinental Trade Corridors & Active Caravan Routes */}
-          {mapMode === 'trade' && !isWesteros && (
-            <g pointerEvents="none">
-              {TRADE_CORRIDORS.map((corr) => {
-                const pts = corr.stops
-                  .map((id) => atlas.counties[id]?.capXY)
-                  .filter((xy): xy is [number, number] => Boolean(xy));
-                if (pts.length < 2) return null;
-                const d = `M ${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L ')}`;
-                return (
-                  <g key={corr.id}>
-                    <path
-                      d={d}
-                      fill="none"
-                      stroke="#180E07"
-                      strokeWidth={3.1 * borderScale}
-                      strokeDasharray={corr.mode === 'sea' ? '5 3.5' : undefined}
-                      strokeOpacity="0.65"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d={d}
-                      fill="none"
-                      stroke={corr.color}
-                      strokeWidth={1.7 * borderScale}
-                      strokeDasharray={corr.mode === 'sea' ? '5 3.5' : undefined}
-                      strokeOpacity="0.92"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </g>
-                );
-              })}
-
-              {Object.values(state.tradeRoutes || {}).map((route) => {
-                const o = atlas.counties[route.originCountyId]?.capXY;
-                const d = atlas.counties[route.destCountyId]?.capXY;
-                if (!o || !d) return null;
-                const mx = (o[0] + d[0]) * 0.5;
-                const my = (o[1] + d[1]) * 0.5 - 18;
-                return (
-                  <path
-                    key={route.id}
-                    d={`M ${o[0]},${o[1]} Q ${mx},${my} ${d[0]},${d[1]}`}
-                    fill="none"
-                    stroke={route.disrupted ? '#E57368' : '#FFF1A8'}
-                    strokeWidth={2.2 * borderScale}
-                    strokeDasharray="4 2.5"
-                    strokeOpacity="0.95"
-                  />
-                );
-              })}
-
-              {Object.values(state.tradePosts || {}).map((post) => {
-                const xy = atlas.counties[post.countyId]?.capXY;
-                if (!xy) return null;
-                return (
-                  <g key={post.countyId} transform={`translate(${xy[0]}, ${xy[1]}) scale(${invZoom})`}>
-                    <polygon
-                      points="0,-7.5 6.5,0 0,7.5 -6.5,0"
-                      fill="#DFBE6F"
-                      stroke="#180E07"
-                      strokeWidth="1.2"
-                    />
-                  </g>
-                );
-              })}
-            </g>
-          )}
-
-          {/* Macro Political Region Labels (Empires / Kingdoms / Realms / Duchies) */}
-          {!showAllCountyLabels && (
-            <g pointerEvents="none" fontFamily="Cinzel, serif" fontWeight="700" textAnchor="middle">
-              {macroLabels.map((reg) => {
-                const baseFont =
-                  mapMode === 'empire' && zoom < 2.1
-                    ? 10.8
-                    : mapMode === 'duchy'
-                    ? 8.8
-                    : zoom >= 1.55
-                    ? 8.0
-                    : 9.2;
-                return (
-                  <text
-                    key={reg.id}
-                    x={reg.x}
-                    y={reg.y + 3}
-                    fontSize={baseFont * invZoom}
-                    letterSpacing="0.7"
-                    fill="#FFF7E2"
-                    stroke="#170D06"
-                    strokeOpacity="0.92"
-                    strokeWidth={2.6 * invZoom}
-                    paintOrder="stroke"
-                  >
-                    {reg.name}
-                  </text>
-                );
-              })}
-            </g>
-          )}
-
-          {/* Sea Labels */}
-          <g pointerEvents="none" fontFamily="Cinzel, serif" fontStyle="italic" fill="#BBD1D1" opacity="0.68">
-            {isWesteros ? (
-              WESTEROS_SEA_LABELS.map((s) => (
-                <text key={s.label} x={s.x} y={s.y} fontSize={s.size * invZoom} textAnchor="middle" letterSpacing="2.4">
-                  {s.label}
-                </text>
-              ))
-            ) : (
-              <>
-                <text x="330" y="394" fontSize={9 * invZoom} textAnchor="middle" letterSpacing="3">
-                  MARE NOSTRUM
-                </text>
-                <text x="588" y="294" fontSize={7.5 * invZoom} textAnchor="middle" letterSpacing="2">
-                  PONTUS EUXINUS
-                </text>
-                <text x="90" y="255" fontSize={7.5 * invZoom} textAnchor="middle" letterSpacing="2">
-                  OCEANUS ATLANTICUS
-                </text>
-              </>
-            )}
-          </g>
-
-          {/* County Seat Markers & Zoom-Aware County Names */}
-          {countiesList.map((county) => {
-            const geo = atlas.counties[county.id];
-            if (!geo) return null;
-            const [cx, cy] = geo.capXY;
-            const isSelected = county.id === selectedCountyId;
-            const isHovered = county.id === hoveredCountyId;
-            const inSelectedDuchy = Boolean(selectedCountyObj && county.duchyId === selectedCountyObj.duchyId);
-            const inHoveredDuchy = Boolean(hoveredCountyObj && county.duchyId === hoveredCountyObj.duchyId);
-            const isMarchTarget = raisedNeighborSet.has(county.id);
-            const holder = state.characters[county.holderId];
-            const dyn = holder ? state.dynasties[holder.dynastyId] : null;
-            const shortName = county.name.split(' (')[0];
-
-            const isMajorSeat =
-              county.development >= 24 || county.id === state.characters[topLiegeByCounty[county.id]]?.capitalCountyId;
-            const showLabel =
-              showAllCountyLabels ||
-              isSelected ||
-              isHovered ||
-              inSelectedDuchy ||
-              inHoveredDuchy ||
-              isMarchTarget ||
-              (isMajorSeat && zoom >= 1.35);
-
-            return (
-              <g
-                key={`${county.id}-cap`}
-                transform={`translate(${cx}, ${cy}) scale(${invZoom})`}
-                onPointerEnter={(e) => {
-                  if (e.pointerType !== 'touch' && !isDraggingRef.current) setHoveredCountyId(county.id);
-                }}
-                onPointerLeave={(e) => {
-                  if (e.pointerType !== 'touch') {
-                    setHoveredCountyId((prev) => (prev === county.id ? null : prev));
-                  }
-                }}
-                onClick={() => handleCountyClick(county.id)}
-                className="cursor-pointer"
-              >
-                {!isStartPicker && plagueCountySet.has(county.id) && (
-                  <circle cx="0" cy="0" r="8.5" fill="none" stroke="#FF5E4D" strokeWidth="1.5" strokeDasharray="2.5 2" pointerEvents="none" />
-                )}
-
-                {!isStartPicker && !state.noFaithSystem && state.greatHolyWar?.targetCountyId === county.id && (
-                  <circle cx="0" cy="0" r="10.5" fill="none" stroke="#DFBE6F" strokeWidth="1.7" pointerEvents="none" />
-                )}
-
-                <circle
-                  cx="0"
-                  cy="0"
-                  r={isSelected ? 4.4 : inSelectedDuchy || isMajorSeat ? 3.2 : 2.3}
-                  fill={isSelected ? '#FFE38A' : dyn?.color || '#C9442E'}
-                  stroke="#160C05"
-                  strokeWidth={isSelected ? '1.6' : '1.1'}
-                />
-
-                {showLabel && (
-                  <g pointerEvents="none">
-                    <text
-                      x="0"
-                      y="-6"
-                      textAnchor="middle"
-                      fontSize={isSelected || isHovered ? '7.2' : '6.0'}
-                      fontWeight="700"
-                      fill="#FFF8E6"
-                      stroke="#180E07"
-                      strokeWidth="2.4"
-                      paintOrder="stroke"
-                      fontFamily="Cinzel, serif"
-                    >
-                      {shortName}
-                    </text>
-                    {zoom >= 3.2 && holder && (
-                      <text
-                        x="0"
-                        y="10.5"
-                        textAnchor="middle"
-                        fontSize="5.4"
-                        fontWeight="600"
-                        fill="#F4DB96"
-                        stroke="#160C05"
-                        strokeWidth="1.8"
-                        paintOrder="stroke"
-                      >
-                        {holder.titlePrefix} {holder.firstName} · {county.culture}
-                      </text>
-                    )}
-                  </g>
-                )}
-
-                {isMarchTarget && onOrderArmyMove && (
-                  <g
-                    transform="translate(-20, 6)"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!didDragRef.current) onOrderArmyMove(county.id);
-                    }}
-                  >
-                    <rect x="0" y="0" width="40" height="13" rx="3" fill="#1A110B" stroke="#DFBE6F" strokeWidth="0.9" />
-                    <text x="20" y="9" textAnchor="middle" fontSize="7" fontWeight="700" fill="#FBF4E2" fontFamily="Cinzel, serif">
-                      March
-                    </text>
-                  </g>
-                )}
-              </g>
-            );
-          })}
-
-          {/* Raised Armies */}
-          {!isStartPicker &&
-            Object.values(state.armies)
-              .filter((a) => a.isRaised)
-              .map((army) => {
-                const currProj = atlas.counties[army.countyId];
-                if (!currProj) return null;
-                const tgtProj = army.targetCountyId ? atlas.counties[army.targetCountyId] : null;
-                const x = tgtProj
-                  ? currProj.capXY[0] + ((tgtProj.capXY[0] - currProj.capXY[0]) * army.marchProgress) / 100
-                  : currProj.capXY[0];
-                const y = tgtProj
-                  ? currProj.capXY[1] + ((tgtProj.capXY[1] - currProj.capXY[1]) * army.marchProgress) / 100
-                  : currProj.capXY[1] + 10;
-
-                const isPlayer = army.ownerId === state.playerId;
-                const totalMen = army.levies + army.menAtArms.reduce((s, r) => s + r.size, 0);
-
-                return (
-                  <g key={army.id} transform={`translate(${x}, ${y}) scale(${invZoom})`} pointerEvents="none">
-                    <line x1="-15" y1="6" x2="-15" y2="-13" stroke="#180D07" strokeWidth="1.8" />
-                    <polygon points="-15,-13 2,-9 -15,-5" fill={isPlayer ? '#B8332A' : '#3A2E25'} stroke="#DFBE6F" strokeWidth="0.8" />
-                    <rect x="-12" y="-3" width="34" height="13" rx="3" fill={isPlayer ? '#8E2920' : '#2C221A'} stroke="#DFBE6F" strokeWidth="1" />
-                    <text x="5" y="6" textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#FBF4E2" fontFamily="JetBrains Mono, monospace">
-                      {totalMen}
-                    </text>
-                    {army.siegingCountyId && (
-                      <g transform="translate(-12, 12)">
-                        <rect x="0" y="0" width="34" height="4" rx="1.5" fill="#1A110B" />
-                        <rect x="0.5" y="0.5" width={Math.max(2, (army.siegeProgress / 100) * 33)} height="3" rx="1" fill="#DFBE6F" />
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
-
-          {/* Illuminated Portolan Compass Rose */}
-          <g transform="translate(56, 548)" opacity="0.88" pointerEvents="none">
-            <circle cx="0" cy="0" r="22" fill="#261A11" fillOpacity="0.6" stroke="#DFBE6F" strokeWidth="1" />
-            <circle cx="0" cy="0" r="16" fill="none" stroke="#8D6838" strokeWidth="0.7" strokeDasharray="2 2" />
-            <polygon points="0,-24 4,-4 0,-8 -4,-4" fill="#C9442E" stroke="#140C07" strokeWidth="0.7" />
-            <polygon points="0,24 4,4 0,8 -4,4" fill="#DECBA9" stroke="#140C07" strokeWidth="0.7" />
-            <polygon points="24,0 4,4 8,0 4,-4" fill="#DECBA9" stroke="#140C07" strokeWidth="0.7" />
-            <polygon points="-24,0 -4,4 -8,0 -4,-4" fill="#DECBA9" stroke="#140C07" strokeWidth="0.7" />
-            <text x="0" y="-27" textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#FFF2D6" fontFamily="Cinzel, serif">
-              N
-            </text>
-          </g>
-        </g>
-      </svg>
+      />
 
       {/* Live Hover County & Duchy Dossier Tooltip */}
       {hoveredCountyObj && !overviewOpen && !menuOpen && !controlsOpen && (
@@ -2249,7 +2698,6 @@ export const RealmMap = React.memo(RealmMapInner, (prev, next) => {
   const ps = prev.state;
   const ns = next.state;
   if (ps === ns) return true;
-  // Re-render only when visually relevant map data changes (not pure day increments while armies are idle)
   return (
     ps.playerId === ns.playerId &&
     ps.counties === ns.counties &&
