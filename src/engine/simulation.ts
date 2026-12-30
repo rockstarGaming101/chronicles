@@ -1,5 +1,6 @@
 import { BUILDINGS, MEN_AT_ARMS_CATALOG } from '../data/buildings';
 import { buildCk2EventsForPool } from '../data/ck2Events';
+import { buildAgotEventsForPool } from '../data/agotEvents';
 import {
   canFaithRaid,
   getFaithDef,
@@ -1650,7 +1651,7 @@ function processMonthlyEconomyAndCouncil(state: GameState): GameState {
       state.monthsSinceEvent = 0;
       const history = state.recentEventTitles ? [...state.recentEventTitles] : [];
       history.push(evt.title);
-      state.recentEventTitles = history.slice(-32);
+      state.recentEventTitles = history.slice(-48);
     } else {
       state.monthsSinceEvent = gap;
     }
@@ -3478,17 +3479,19 @@ function generateDynamicCourtEvent(state: GameState): GameEvent {
     ];
     const spouseWs = player.spouseId && state.characters[player.spouseId]?.isAlive ? state.characters[player.spouseId] : null;
     const childWs = player.childIds.map((cid) => state.characters[cid]).find((ch) => ch && ch.isAlive) || null;
+    const wsCtx = {
+      state,
+      player,
+      vassal: randomVassal,
+      otherVassal: secondVassal,
+      county: randomCounty,
+      spouse: spouseWs,
+      child: childWs,
+      uid,
+    };
     wsPool.push(
-      ...buildCk2EventsForPool({
-        state,
-        player,
-        vassal: randomVassal,
-        otherVassal: secondVassal,
-        county: randomCounty,
-        spouse: spouseWs,
-        child: childWs,
-        uid,
-      })
+      ...buildAgotEventsForPool(wsCtx),
+      ...buildCk2EventsForPool(wsCtx)
     );
     const recentWs = new Set(state.recentEventTitles || []);
     const freshWs = wsPool.filter((e) => !recentWs.has(e.title));

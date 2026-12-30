@@ -34,14 +34,20 @@ import {
   getCountyTradeCommodity,
 } from '../../data/tradeNetwork';
 import {
+  ESSOS_CITY_LABELS,
   ESSOS_COAST_PATH,
+  WESTEROS_FORESTS,
   WESTEROS_LAND_PATH,
+  WESTEROS_LANDMARKS,
+  WESTEROS_MARSHES,
   WESTEROS_MOUNTAINS,
   WESTEROS_PROJECTION,
   WESTEROS_REGION_PRESETS,
   WESTEROS_RIVERS,
+  WESTEROS_ROADS,
   WESTEROS_SEA_LABELS,
   WESTEROS_WALL_PATH,
+  WESTEROS_WALL_TOWERS,
 } from '../../data/westerosGeography';
 import { getTopLiegeId } from '../../engine/simulation';
 import { County, GameState, MapMode, TitleTier } from '../../types/game';
@@ -329,6 +335,7 @@ let cachedWesterosPaths: {
   essosPath2D: Path2D | null;
   wallPath2D: Path2D | null;
   riverPath2Ds: Path2D[];
+  roadPath2Ds: Path2D[];
 } | null = null;
 
 function createPath2D(d: string): Path2D | null {
@@ -411,6 +418,10 @@ const WESTEROS_RIVER_PATHS = WESTEROS_RIVERS.map((pts) =>
   pts.length < 2 ? '' : `M ${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L ')}`
 ).filter(Boolean);
 
+const WESTEROS_ROAD_PATHS = WESTEROS_ROADS.map((road) =>
+  road.pts.length < 2 ? '' : `M ${road.pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L ')}`
+).filter(Boolean);
+
 function getWesterosPaths() {
   if (cachedWesterosPaths) return cachedWesterosPaths;
   cachedWesterosPaths = {
@@ -418,6 +429,7 @@ function getWesterosPaths() {
     essosPath2D: createPath2D(ESSOS_COAST_PATH),
     wallPath2D: createPath2D(WESTEROS_WALL_PATH),
     riverPath2Ds: WESTEROS_RIVER_PATHS.map((d) => createPath2D(d)).filter((p): p is Path2D => p !== null),
+    roadPath2Ds: WESTEROS_ROAD_PATHS.map((d) => createPath2D(d)).filter((p): p is Path2D => p !== null),
   };
   return cachedWesterosPaths;
 }
@@ -489,7 +501,7 @@ const atlasBundleCache = new Map<string, AtlasBundle>();
 
 function getCachedAtlasBundle(counties: Record<string, County>, isWesteros: boolean): AtlasBundle {
   const keys = Object.keys(counties);
-  const sig = `${isWesteros ? 'ws_' : 'eu_'}${keys.length}_${keys[0] || ''}_${keys[keys.length - 1] || ''}`;
+  const sig = `${isWesteros ? 'ws2_' : 'eu_'}${keys.length}_${keys[0] || ''}_${keys[keys.length - 1] || ''}`;
   const hit = atlasBundleCache.get(sig);
   if (hit) return hit;
 
@@ -1046,12 +1058,80 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
         }
         ctx.globalAlpha = 1;
 
-        // 6d. Historical rivers
-        ctx.strokeStyle = 'rgba(46, 107, 132, 0.88)';
-        ctx.lineWidth = 1.65 * borderScale;
+        // 6d. Historical rivers (subtle halo + deep river stroke)
+        if (isWesteros) {
+          ctx.strokeStyle = 'rgba(22, 54, 70, 0.35)';
+          ctx.lineWidth = 2.6 * borderScale;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (const rp of riverPath2Ds) {
+            ctx.stroke(rp);
+          }
+        }
+        ctx.strokeStyle = 'rgba(46, 107, 132, 0.9)';
+        ctx.lineWidth = (isWesteros ? 1.75 : 1.65) * borderScale;
         ctx.lineCap = 'round';
         for (const rp of riverPath2Ds) {
           ctx.stroke(rp);
+        }
+
+        // 6d-2. Westeros Cartography: named forests, Neck marshes, and royal roads
+        if (isWesteros) {
+          // Forest canopy silhouettes
+          ctx.save();
+          ctx.globalAlpha = 0.48;
+          ctx.fillStyle = '#183319';
+          for (const ft of WESTEROS_FORESTS) {
+            ctx.beginPath();
+            ctx.moveTo(ft.x, ft.y - 4.2 * mScale);
+            ctx.lineTo(ft.x + 3.0 * mScale, ft.y + 1.8 * mScale);
+            ctx.lineTo(ft.x - 3.0 * mScale, ft.y + 1.8 * mScale);
+            ctx.closePath();
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(ft.x + 2.4 * mScale, ft.y - 2.6 * mScale);
+            ctx.lineTo(ft.x + 4.8 * mScale, ft.y + 2.2 * mScale);
+            ctx.lineTo(ft.x + 0.2 * mScale, ft.y + 2.2 * mScale);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+
+          // Marsh tufts in The Neck
+          ctx.save();
+          ctx.globalAlpha = 0.52;
+          ctx.strokeStyle = '#25422D';
+          ctx.lineWidth = 0.75 * mScale;
+          for (const ms of WESTEROS_MARSHES) {
+            ctx.beginPath();
+            ctx.moveTo(ms.x - 4 * mScale, ms.y);
+            ctx.lineTo(ms.x + 4 * mScale, ms.y);
+            ctx.moveTo(ms.x - 2 * mScale, ms.y);
+            ctx.lineTo(ms.x - 3 * mScale, ms.y - 2.8 * mScale);
+            ctx.moveTo(ms.x + 1 * mScale, ms.y);
+            ctx.lineTo(ms.x + 2 * mScale, ms.y - 3.0 * mScale);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // Royal Roads (Kingsroad, Roseroad, Goldroad, Ocean Road, High Road, Boneway)
+          if (westerosPaths?.roadPath2Ds.length) {
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.setLineDash([3.2 * borderScale, 2.2 * borderScale]);
+            ctx.strokeStyle = 'rgba(34, 20, 10, 0.58)';
+            ctx.lineWidth = 1.9 * borderScale;
+            for (const road of westerosPaths.roadPath2Ds) {
+              ctx.stroke(road);
+            }
+            ctx.strokeStyle = 'rgba(235, 206, 146, 0.85)';
+            ctx.lineWidth = 0.95 * borderScale;
+            for (const road of westerosPaths.roadPath2Ds) {
+              ctx.stroke(road);
+            }
+            ctx.restore();
+          }
         }
 
         // 6e. 4-Tier Hierarchical Borders (single batched strokes!)
@@ -1124,20 +1204,30 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
         ctx.stroke(landPath2D);
       }
 
-      // 8. The Wall (AGOT)
+      // 8. The Wall & Watchtowers (AGOT)
       if (isWesteros && westerosPaths?.wallPath2D) {
         ctx.save();
         ctx.lineCap = 'round';
-        ctx.strokeStyle = 'rgba(18, 33, 46, 0.85)';
-        ctx.lineWidth = 5.2 * borderScale;
+        ctx.strokeStyle = 'rgba(18, 33, 46, 0.88)';
+        ctx.lineWidth = 5.6 * borderScale;
         ctx.stroke(westerosPaths.wallPath2D);
-        ctx.strokeStyle = 'rgba(220, 238, 255, 0.96)';
-        ctx.lineWidth = 3.2 * borderScale;
+        ctx.strokeStyle = 'rgba(220, 238, 255, 0.97)';
+        ctx.lineWidth = 3.4 * borderScale;
         ctx.stroke(westerosPaths.wallPath2D);
         ctx.setLineDash([4 * borderScale, 2 * borderScale]);
         ctx.strokeStyle = 'rgba(126, 196, 232, 0.92)';
         ctx.lineWidth = 1.2 * borderScale;
         ctx.stroke(westerosPaths.wallPath2D);
+        ctx.setLineDash([]);
+        // Bastion watchtower markers along the Wall
+        for (const wt of WESTEROS_WALL_TOWERS) {
+          const s = 2.0 * borderScale;
+          ctx.fillStyle = '#1B2A38';
+          ctx.fillRect(wt.x - s, wt.y - s, s * 2, s * 2);
+          ctx.strokeStyle = '#DCEEFF';
+          ctx.lineWidth = 0.7 * borderScale;
+          ctx.strokeRect(wt.x - s, wt.y - s, s * 2, s * 2);
+        }
         ctx.restore();
       }
 
@@ -1272,25 +1362,62 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       ctx.restore();
     }
 
-    // Essos italic water/continent labels (AGOT)
+    // Essos italic water/continent labels & Free Cities (AGOT)
     if (isWesteros) {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(230, 210, 174, 0.65)';
+      ctx.fillStyle = 'rgba(230, 210, 174, 0.68)';
       ctx.font = `italic 600 ${Math.max(5, 11 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
-      ctx.fillText('ESSOS', 885, 340);
-      ctx.fillStyle = 'rgba(217, 195, 154, 0.6)';
-      ctx.font = `italic 600 ${Math.max(4, 6.8 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
-      ctx.fillText('FREE CITIES', 855, 366);
+      ctx.fillText('ESSOS', 918, 326);
+      ctx.fillStyle = 'rgba(217, 195, 154, 0.62)';
+      ctx.font = `italic 600 ${Math.max(4, 6.2 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
+      ctx.fillText('FREE CITIES', 912, 348);
+
+      // Free City pin dots & labels
+      for (const ec of ESSOS_CITY_LABELS) {
+        ctx.beginPath();
+        ctx.arc(ec.x, ec.y, 1.8 * invZoom, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(223, 190, 111, 0.78)';
+        ctx.fill();
+        ctx.font = `italic 600 ${Math.max(3.6, 5.2 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
+        ctx.fillStyle = 'rgba(244, 228, 196, 0.78)';
+        ctx.fillText(ec.name, ec.x + (ec.name === 'Tyrosh' ? 0 : 12 * invZoom), ec.y + (ec.name === 'Tyrosh' ? -6 * invZoom : 0.5 * invZoom));
+      }
+
+      // Landmark gold crown/tower rings when moderately zoomed
+      if (z >= 1.45) {
+        for (const lm of WESTEROS_LANDMARKS) {
+          const r = (lm.kind === 'capital' ? 4.4 : 3.2) * invZoom;
+          ctx.beginPath();
+          ctx.arc(lm.x, lm.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = lm.kind === 'capital' ? 'rgba(255, 226, 138, 0.92)' : 'rgba(223, 190, 111, 0.55)';
+          ctx.lineWidth = (lm.kind === 'capital' ? 1.2 : 0.8) * invZoom;
+          ctx.stroke();
+        }
+      }
+
+      // Road label along Kingsroad when zoomed in
+      if (z >= 1.8) {
+        ctx.font = `italic 600 ${Math.max(3.6, 4.6 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
+        ctx.fillStyle = 'rgba(245, 224, 178, 0.78)';
+        ctx.strokeStyle = 'rgba(20, 12, 6, 0.82)';
+        ctx.lineWidth = 1.4 * invZoom;
+        ctx.strokeText('Kingsroad', 494, 212);
+        ctx.fillText('Kingsroad', 494, 212);
+        ctx.strokeText('Roseroad', 498, 444);
+        ctx.fillText('Roseroad', 498, 444);
+        ctx.strokeText('Goldroad', 498, 398);
+        ctx.fillText('Goldroad', 498, 398);
+      }
 
       ctx.font = `700 ${Math.max(4, 5.8 * invZoom).toFixed(1)}px Cinzel, Georgia, serif`;
       ctx.strokeStyle = '#10212E';
       ctx.lineWidth = 1.8 * invZoom;
       ctx.lineJoin = 'round';
-      ctx.strokeText('THE WALL', 488, 96);
+      ctx.strokeText('THE WALL', 488, 93);
       ctx.fillStyle = '#E6F5FF';
-      ctx.fillText('THE WALL', 488, 96);
+      ctx.fillText('THE WALL', 488, 93);
       ctx.restore();
     }
 

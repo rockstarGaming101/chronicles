@@ -32,6 +32,22 @@ import {
 } from '../src/engine/simulation';
 import { FAITHS_MAP, getFaithHostility } from '../src/data/faiths';
 import { CK2_EVENT_TEMPLATES, buildCk2EventsForPool, getCk2EventFamilySummaries } from '../src/data/ck2Events';
+import { AGOT_EVENT_TEMPLATES, buildAgotEventsForPool, getAgotEventFamilySummaries } from '../src/data/agotEvents';
+import {
+  WESTEROS_FORESTS,
+  WESTEROS_LANDMARKS,
+  WESTEROS_MARSHES,
+  WESTEROS_PROVINCES,
+  WESTEROS_ROADS,
+  WESTEROS_WALL_TOWERS,
+} from '../src/data/westerosGeography';
+import {
+  ENCYCLOPEDIA_ERAS,
+  ENCYCLOPEDIA_GUIDES,
+  ENCYCLOPEDIA_LAWS,
+} from '../src/data/encyclopedia';
+import { TRAITS } from '../src/data/traits';
+import { BUILDINGS, MEN_AT_ARMS_CATALOG } from '../src/data/buildings';
 import { buildAtlasGeometry, createAtlasProjection } from '../src/data/mapGeometry';
 import type { Character, County } from '../src/types/game';
 
@@ -813,6 +829,73 @@ test('Session-only Encyclopedia on profile menu & CK2 event library integrity', 
     uid: (p) => `${p}_a`,
   });
   assert.ok(agotEvents.length < histEvents.length, 'Westeros (noFaithSystem) must omit faith-only events');
+});
+
+test('AGOT event catalog, detailed Westeros map & clickable Encyclopedia integrity', () => {
+  // 1. AGOT event catalog
+  const agotFamilies = getAgotEventFamilySummaries();
+  assert.equal(agotFamilies.length, 13, 'AGOT event library must cover all 13 event families');
+  assert.ok(AGOT_EVENT_TEMPLATES.length >= 90, `Expected >= 90 AGOT events, got ${AGOT_EVENT_TEMPLATES.length}`);
+  const agotTitles = new Set(AGOT_EVENT_TEMPLATES.map((t) => t.title));
+  assert.equal(agotTitles.size, AGOT_EVENT_TEMPLATES.length, 'AGOT event titles must be unique');
+
+  const pAgot = webAgot.characters[webAgot.playerId];
+  const cAgot = Object.values(webAgot.counties)[0];
+  const builtAgot = buildAgotEventsForPool({
+    state: webAgot,
+    player: pAgot,
+    vassal: pAgot,
+    otherVassal: pAgot,
+    county: cAgot,
+    spouse: null,
+    child: null,
+    uid: (p) => `${p}_agot`,
+  });
+  for (const ev of builtAgot) {
+    assert.ok(ev.options.length >= 2, `AGOT event ${ev.title} must have >= 2 options`);
+  }
+
+  // 2. Detailed Westeros map layers & coordinate sanity
+  assert.ok(WESTEROS_ROADS.length >= 6, 'Westeros must include major royal roads');
+  assert.ok(WESTEROS_LANDMARKS.length >= 12, 'Westeros must include major castles/cities');
+  assert.ok(WESTEROS_FORESTS.length >= 15, 'Westeros must include forest canopy clusters');
+  assert.ok(WESTEROS_MARSHES.length >= 4, 'Westeros must include Neck marsh markers');
+  assert.ok(WESTEROS_WALL_TOWERS.length >= 5, 'Westeros Wall must include watchtower ticks');
+  for (const prov of WESTEROS_PROVINCES) {
+    assert.ok(
+      prov.xy[0] >= 250 && prov.xy[0] <= 750 && prov.xy[1] >= 15 && prov.xy[1] <= 605,
+      `Province ${prov.id} coordinates out of canvas bounds: ${prov.xy}`
+    );
+  }
+
+  // 3. Encyclopedia guides & cross-link integrity
+  assert.ok(ENCYCLOPEDIA_GUIDES.length >= 9, 'Encyclopedia must include deep guides');
+  const guideIds = new Set(ENCYCLOPEDIA_GUIDES.map((g) => g.id));
+  const lawIds = new Set(ENCYCLOPEDIA_LAWS.map((l) => l.id));
+  const eraIds = new Set(ENCYCLOPEDIA_ERAS.map((e) => e.id));
+  const ck2Titles = new Set(CK2_EVENT_TEMPLATES.map((t) => t.title));
+
+  const validateLinks = (links: { label: string; target: any }[]) => {
+    for (const link of links) {
+      const t = link.target;
+      if (t.kind === 'guide') assert.ok(guideIds.has(t.id), `Broken guide link: ${t.id}`);
+      else if (t.kind === 'law') assert.ok(lawIds.has(t.id), `Broken law link: ${t.id}`);
+      else if (t.kind === 'era') assert.ok(eraIds.has(t.id), `Broken era link: ${t.id}`);
+      else if (t.kind === 'faith') assert.ok(Boolean(FAITHS_MAP[t.id]), `Broken faith link: ${t.id}`);
+      else if (t.kind === 'trait') assert.ok(Boolean((TRAITS as any)[t.id]), `Broken trait link: ${t.id}`);
+      else if (t.kind === 'building') assert.ok(Boolean((BUILDINGS as any)[t.id]), `Broken building link: ${t.id}`);
+      else if (t.kind === 'maa') assert.ok(Boolean((MEN_AT_ARMS_CATALOG as any)[t.id]), `Broken MAA link: ${t.id}`);
+      else if (t.kind === 'event') {
+        assert.ok(
+          t.source === 'agot' ? agotTitles.has(t.title) : ck2Titles.has(t.title),
+          `Broken event link: ${t.source}:${t.title}`
+        );
+      }
+    }
+  };
+  ENCYCLOPEDIA_GUIDES.forEach((g) => validateLinks(g.related));
+  ENCYCLOPEDIA_LAWS.forEach((l) => validateLinks(l.related));
+  ENCYCLOPEDIA_ERAS.forEach((e) => validateLinks(e.related));
 });
 
 console.log(`\nALL ${passed} HIERARCHY & UNIT TESTS PASSED!`);
