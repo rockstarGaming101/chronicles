@@ -19,6 +19,7 @@ import {
   Store,
   Wand2,
   Save,
+  BookOpen,
 } from 'lucide-react';
 import { createInitialGameState } from './data/worldSeed';
 import {
@@ -26,8 +27,11 @@ import {
   adoptLocalCulture,
   advanceSimulationDay,
   appointCourtPosition,
+  arrangeBetrothal,
   arrangeMarriage,
   assignArmyCommander,
+  breakBetrothal,
+  fulfillBetrothal,
   assignCouncilor,
   assignGuardian,
   assignMerchantToRoute,
@@ -141,6 +145,7 @@ import { MilitaryPanel } from './components/panels/MilitaryPanel';
 import { RealmLawsPanel } from './components/panels/RealmLawsPanel';
 import { TradePanel } from './components/panels/TradePanel';
 import { CheatModal } from './components/panels/CheatModal';
+import { EncyclopediaModal } from './components/panels/EncyclopediaModal';
 import { RealmMap } from './components/visuals/RealmMap';
 import { CharacterPortrait } from './components/visuals/CharacterPortrait';
 import { CoatOfArms } from './components/visuals/CoatOfArms';
@@ -161,6 +166,8 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [musicEnabled, setMusicEnabled] = useState<boolean>(() => gameAudio.isMusicEnabled());
   const [showCheats, setShowCheats] = useState<boolean>(false);
+  const [showEncyclopedia, setShowEncyclopedia] = useState<boolean>(false);
+  const [showProfileMenu, setShowProfileMenu] = useState<boolean>(false);
   const [isPageVisible, setIsPageVisible] = useState<boolean>(
     typeof document === 'undefined' ? true : !document.hidden
   );
@@ -493,22 +500,80 @@ export default function App() {
     <div className="min-h-dvh flex flex-col bg-[#18110C] text-[#26190F]">
       {/* Compact Top Resource & Date HUD */}
       <header className="sticky top-0 z-40 h-12 vellum-dark-bar border-b text-[#FBF4E2] px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2">
-        {/* Left: Mini Ruler & Realm */}
-        <button
-          onClick={() => {
-            setInspectedCharId(player.id);
-            setActiveTab('dynasty');
-          }}
-          className="flex items-center gap-1.5 min-w-0 shrink-0 cursor-pointer hover:opacity-90"
-        >
-          <CharacterPortrait character={player} size={32} showFrame={false} className="rounded-md shrink-0" />
-          <div className="hidden sm:block text-left min-w-0">
-            <div className="text-xs font-bold text-[#FBF4E2] truncate max-w-[140px]">
-              {player.titlePrefix} {player.firstName}
+        {/* Left: Mini Ruler Profile Icon & Dropdown Menu */}
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              gameAudio.playParchmentTap();
+              setShowProfileMenu((v) => !v);
+            }}
+            className="flex items-center gap-1.5 min-w-0 shrink-0 cursor-pointer hover:opacity-90 rounded-lg px-1 py-0.5 border border-transparent hover:border-[#6B4D2B] transition-colors"
+            aria-label="Open Ruler Profile Menu"
+            aria-expanded={showProfileMenu}
+          >
+            <CharacterPortrait character={player} size={32} showFrame={false} className="rounded-md shrink-0" />
+            <div className="hidden sm:block text-left min-w-0">
+              <div className="text-xs font-bold text-[#FBF4E2] truncate max-w-[140px]">
+                {player.titlePrefix} {player.firstName}
+              </div>
+              <div className="text-[10px] text-[#DFBE6F] truncate max-w-[140px]">{player.primaryTitle}</div>
             </div>
-            <div className="text-[10px] text-[#DFBE6F] truncate max-w-[140px]">{player.primaryTitle}</div>
-          </div>
-        </button>
+          </button>
+
+          {showProfileMenu && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setShowProfileMenu(false)}
+                aria-hidden="true"
+              />
+              <div className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-xl border-2 border-[#C89B3C] bg-[#21160F] text-[#FBF4E2] shadow-2xl overflow-hidden">
+                <div className="p-3 border-b border-[#4B3420] bg-[#2B1D14] flex items-center gap-2.5">
+                  <CharacterPortrait character={player} size={40} />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#FBF4E2] truncate">
+                      {player.titlePrefix} {player.firstName}
+                    </div>
+                    <div className="text-[10px] text-[#DFBE6F] truncate">{player.primaryTitle}</div>
+                    <div className="text-[10px] text-[#B9A484] font-mono-num">
+                      Age {player.age} · Domain {summary.domainCount}/{summary.domainLimit}
+                    </div>
+                  </div>
+                </div>
+                <div className="p-1.5 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      gameAudio.playParchmentTap();
+                      setShowProfileMenu(false);
+                      setInspectedCharId(player.id);
+                      setActiveTab('dynasty');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-left text-xs font-semibold text-[#FBF4E2] hover:bg-[#3A271B] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Crown className="w-4 h-4 text-[#DFBE6F]" />
+                    <span>View Profile &amp; Dynasty</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      gameAudio.playParchmentTap();
+                      setShowProfileMenu(false);
+                      setShowSaveSlots(false);
+                      setShowCheats(false);
+                      setShowEncyclopedia(true);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg text-left text-xs font-semibold text-[#FBF4E2] bg-[#332216] hover:bg-[#452F1E] border border-[#7D5B30] flex items-center gap-2 cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4 text-[#DFBE6F]" />
+                    <span>Encyclopedia &amp; Game Guides</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Center: Core Meters */}
         <div className="flex items-center gap-2.5 sm:gap-4 text-xs font-mono-num overflow-x-auto no-scrollbar">
@@ -595,6 +660,8 @@ export default function App() {
             onClick={() => {
               gameAudio.playParchmentTap();
               setShowSaveSlots(false);
+              setShowEncyclopedia(false);
+              setShowProfileMenu(false);
               setShowCheats(true);
             }}
             className="px-2 sm:px-2.5 h-8 sm:h-9 flex items-center gap-1 rounded-lg bg-[#4F355C] hover:bg-[#614270] border border-[#C89B3C] text-[#DFBE6F] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
@@ -610,6 +677,7 @@ export default function App() {
               gameAudio.playParchmentTap();
               refreshSaveSlots();
               setShowCheats(false);
+              setShowEncyclopedia(false);
               setShowSaveSlots(true);
             }}
             className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg bg-[#2C1E14] hover:bg-[#3A271B] text-[#DFBE6F] cursor-pointer"
@@ -623,6 +691,8 @@ export default function App() {
             onClick={() => {
               gameAudio.playParchmentTap();
               if (gameState) persistSaveNow(gameState);
+              setShowProfileMenu(false);
+              setShowEncyclopedia(false);
               setScreenPhase('menu');
               setGameState(null);
             }}
@@ -849,9 +919,21 @@ export default function App() {
                 gameAudio.playSealStamp();
                 setGameState((p) => (p ? unlockDynastyLegacy(p, br) : p));
               }}
-              onArrangeMarriage={(aId, bId) => {
+              onArrangeMarriage={(aId, bId, matr) => {
                 gameAudio.playHornFanfare();
-                setGameState((p) => (p ? arrangeMarriage(p, aId, bId) : p));
+                setGameState((p) => (p ? arrangeMarriage(p, aId, bId, matr) : p));
+              }}
+              onArrangeBetrothal={(aId, bId, matr) => {
+                gameAudio.playSealStamp();
+                setGameState((p) => (p ? arrangeBetrothal(p, aId, bId, matr) : p));
+              }}
+              onFulfillBetrothal={(cid) => {
+                gameAudio.playHornFanfare();
+                setGameState((p) => (p ? fulfillBetrothal(p, cid) : p));
+              }}
+              onBreakBetrothal={(cid) => {
+                gameAudio.playSwordClash();
+                setGameState((p) => (p ? breakBetrothal(p, cid) : p));
               }}
               onDisinheritChild={(childId) => {
                 gameAudio.playSealStamp();
@@ -977,9 +1059,9 @@ export default function App() {
                 gameAudio.playSealStamp();
                 setGameState((p) => (p ? startScheme(p, type, tgtId) : p));
               }}
-              onProposeMarriage={(myId, theirId, rulerId, useHook) => {
+              onProposeMarriage={(myId, theirId, rulerId, useHook, matr) => {
                 gameAudio.playHornFanfare();
-                setGameState((p) => (p ? proposeDiplomaticMarriage(p, myId, theirId, rulerId, useHook) : p));
+                setGameState((p) => (p ? proposeDiplomaticMarriage(p, myId, theirId, rulerId, useHook, matr) : p));
               }}
               onInspectCharacter={(cid) => {
                 gameAudio.playParchmentTap();
@@ -1242,7 +1324,11 @@ export default function App() {
       </nav>
 
       {/* Single Active Global Modal (strict priority prevents overlapping windows) */}
-      {showCheats && !activeEvent && !showSaveSlots && !gameState.gameOver && (
+      {showEncyclopedia && !activeEvent && !showSaveSlots && !showCheats && !gameState.gameOver && (
+        <EncyclopediaModal onClose={() => setShowEncyclopedia(false)} />
+      )}
+
+      {showCheats && !activeEvent && !showSaveSlots && !showEncyclopedia && !gameState.gameOver && (
         <CheatModal
           state={gameState}
           selectedCountyId={selectedCountyId}

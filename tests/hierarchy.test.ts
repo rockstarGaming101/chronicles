@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createInitialGameState } from '../src/data/worldSeed';
 import {
+  arrangeBetrothal,
+  arrangeMarriage,
   assignTitleHolder,
+  breakBetrothal,
   buildTitlesRegistry,
+  canMarryOrBetroth,
   cheatAnnexCounty,
   concludeWar,
   createOrUsurpTitle,
+  fulfillBetrothal,
   getDeJureTitleSummaries,
   getFeudalChainForCounty,
   getHeldTitles,
@@ -21,9 +26,12 @@ import {
   isMuslimFaith,
   isRightfulLiege,
   localizeTitleName,
+  processGreatSchism,
   setPrimaryTitle,
   usurpOrCreateDeJureTitle,
 } from '../src/engine/simulation';
+import { FAITHS_MAP, getFaithHostility } from '../src/data/faiths';
+import { CK2_EVENT_TEMPLATES, buildCk2EventsForPool, getCk2EventFamilySummaries } from '../src/data/ck2Events';
 import { buildAtlasGeometry, createAtlasProjection } from '../src/data/mapGeometry';
 import type { Character, County } from '../src/types/game';
 
@@ -670,6 +678,141 @@ test('Title sync on cheatAnnexCounty, concludeWar & WeakMap cache invalidation',
   const afterWar = concludeWar(warState, 'test_war_1', 'enforce');
   assert.equal(afterWar.counties[foeCounty.id].holderId, 'char_william_1066');
   assert.equal(afterWar.titles![foeCounty.id].holderId, 'char_william_1066');
+});
+
+test('Opposite-sex marriage, close-kin blocking & CK2 child betrothal lifecycle', () => {
+  const s = structuredClone(web1066);
+  // Make two distinct unmarried adult males
+  const males = Object.values(s.characters).filter((c) => c.isAlive && c.gender === 'male' && !c.spouseId && c.age >= 18);
+  assert.ok(males.length >= 2);
+  const m1 = males[0];
+  const m2 = males[1];
+  const sameSexCheck = canMarryOrBetroth(s, m1.id, m2.id);
+  assert.equal(sameSexCheck.ok, false, 'Male-to-male marriage must be rejected');
+  const blockedSameSex = arrangeMarriage(s, m1.id, m2.id);
+  assert.equal(blockedSameSex, s, 'arrangeMarriage must reject same-sex couples');
+
+  // Create an unmarried boy and girl child (< 16)
+  const boyId = 'test_boy_child';
+  const girlId = 'test_girl_child';
+  s.characters[boyId] = { ...structuredClone(m1), id: boyId, firstName: 'Henry Jr', gender: 'male', age: 8, spouseId: null, fatherId: null, motherId: null, childIds: [], betrothedToId: null };
+  s.characters[girlId] = { ...structuredClone(m2), id: girlId, firstName: 'Matilda Jr', gender: 'female', age: 6, spouseId: null, fatherId: null, motherId: null, childIds: [], betrothedToId: null };
+
+  // Minors cannot marry directly
+  assert.equal(canMarryOrBetroth(s, boyId, girlId).mode, 'betrothal');
+  assert.equal(arrangeMarriage(s, boyId, girlId), s, 'Children under 16 cannot marry directly');
+
+  // Minors CAN be betrothed (matrilineal)
+  const betrothed = arrangeBetrothal(s, boyId, girlId, true);
+  assert.equal(betrothed.characters[boyId].betrothedToId, girlId);
+  assert.equal(betrothed.characters[girlId].betrothedToId, boyId);
+  assert.equal(betrothed.characters[boyId].betrothedMatrilineal, true);
+
+  // Breaking betrothal clears both sides & applies prestige penalty
+  const prePrestige = betrothed.characters[betrothed.playerId].prestige;
+  const broken = breakBetrothal(betrothed, boyId);
+  assert.equal(broken.characters[boyId].betrothedToId, null);
+  assert.equal(broken.characters[girlId].betrothedToId, null);
+  assert.ok(broken.characters[broken.playerId].prestige <= prePrestige);
+
+  // Fulfill betrothal once both reach age 16
+  betrothed.characters[boyId].age = 16;
+  betrothed.characters[girlId].age = 16;
+  const wed = fulfillBetrothal(betrothed, boyId);
+  assert.equal(wed.characters[boyId].spouseId, girlId);
+  assert.equal(wed.characters[girlId].spouseId, boyId);
+  assert.equal(wed.characters[boyId].marriageType, 'matrilineal');
+  assert.equal(wed.characters[boyId].betrothedToId, null);
+});
+
+test('Post-Chalcedon 452 AD faith split, Great Schism of 1054 & distinct historical maps', () => {
+  // 452 AD (1 year after Chalcedon, 451 AD): Chalcedonian Christianity & Oriental Orthodox are both Nicene branches
+  const faiths452 = new Set(Object.values(web452.counties).map((c) => c.faith));
+  assert.ok(faiths452.has('Chalcedonian Christianity'), '452 AD must contain Chalcedonian Christianity');
+  assert.ok(faiths452.has('Oriental Orthodox'), '452 AD must contain Oriental Orthodox (Nicene Miaphysite)');
+  assert.equal(web452.counties['alexandria'].faith, 'Oriental Orthodox', 'Alexandria must be Oriental Orthodox in 452 AD');
+  assert.equal(web452.counties['armenia'].faith, 'Oriental Orthodox', 'Armenia must be Oriental Orthodox in 452 AD');
+  assert.equal(web452.counties['roma'].faith, 'Chalcedonian Christianity', 'Rome must be Chalcedonian Christianity in 452 AD');
+  assert.equal(web452.counties['thracia'].faith, 'Chalcedonian Christianity', 'Constantinople must be Chalcedonian Christianity in 452 AD');
+  assert.equal(faiths452.has('Catholic'), false, '452 AD must not split Catholic before 1054');
+  assert.equal(faiths452.has('Orthodox'), false, '452 AD must not split Greek Orthodox before 1054');
+
+  // Great Schism of 1054 dynamically splits Chalcedonian Christianity into Catholic (West) and Orthodox (East)
+  const schismState = structuredClone(web452);
+  schismState.year = 1054;
+  schismState.playerId = 'char_marcian_452';
+  processGreatSchism(schismState);
+  assert.equal(schismState.greatSchismOccurred, true, 'Great Schism flag must be set');
+  assert.equal(schismState.counties['romagna'].faith, 'Catholic', 'Western empire provinces must become Catholic in 1054');
+  assert.equal(schismState.counties['thracia'].faith, 'Orthodox', 'Eastern empire provinces must become Orthodox in 1054');
+  assert.equal(schismState.counties['alexandria'].faith, 'Oriental Orthodox', 'Oriental Orthodox provinces must remain unchanged in 1054');
+  assert.equal(
+    schismState.pendingEvents.some((ev) => ev.category === 'Faith & Schism'),
+    true,
+    'Chalcedonian player should receive the Great Schism choice event in 1054'
+  );
+
+  // All 4 historic branches share Nicene Christianity heritage and stay sister (Astray) communions
+  assert.equal(FAITHS_MAP['Chalcedonian Christianity'].parentFaith, 'Nicene Christianity');
+  assert.equal(FAITHS_MAP['Catholic'].parentFaith, 'Nicene Christianity');
+  assert.equal(FAITHS_MAP['Orthodox'].parentFaith, 'Nicene Christianity');
+  assert.equal(FAITHS_MAP['Oriental Orthodox'].parentFaith, 'Nicene Christianity');
+  assert.equal(getFaithHostility('Catholic', 'Orthodox'), 'Astray');
+  assert.equal(getFaithHostility('Catholic', 'Oriental Orthodox'), 'Astray');
+  assert.equal(getFaithHostility('Orthodox', 'Oriental Orthodox'), 'Astray');
+  assert.equal(getFaithHostility('Chalcedonian Christianity', 'Oriental Orthodox'), 'Astray');
+
+  // Distinct historical empire names & county names between 452 AD and 1066 AD
+  assert.equal(web452.counties['romagna'].deJureEmpireName, 'Western Roman Empire');
+  assert.equal(web1066.counties['romagna'].deJureEmpireName, 'Empire of Italia');
+  assert.equal(web452.counties['franconia'].deJureEmpireName, 'Germania Magna');
+  assert.equal(web1066.counties['franconia'].deJureEmpireName, 'Holy Roman Empire');
+  assert.notEqual(web452.counties['asturias'].name, web1066.counties['asturias'].name);
+  assert.notEqual(web452.counties['cologne'].name, web1066.counties['cologne'].name);
+});
+
+test('Session-only Encyclopedia on profile menu & CK2 event library integrity', () => {
+  const mainMenuSrc = fs.readFileSync('src/components/panels/MainMenu.tsx', 'utf8');
+  const titleSrc = fs.readFileSync('src/components/panels/TitleScreen.tsx', 'utf8');
+  const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+  assert.equal(mainMenuSrc.includes('EncyclopediaModal'), false, 'Encyclopedia must not be on MainMenu');
+  assert.equal(titleSrc.includes('EncyclopediaModal'), false, 'Encyclopedia must not be on TitleScreen');
+  assert.ok(appSrc.includes('Open Ruler Profile Menu'), 'Profile menu must trigger in-session Encyclopedia');
+
+  const families = getCk2EventFamilySummaries();
+  assert.equal(families.length, 14, 'CK2 event library must cover all 14 event families');
+  const titles = new Set(CK2_EVENT_TEMPLATES.map((t) => t.title));
+  assert.equal(titles.size, CK2_EVENT_TEMPLATES.length, 'CK2 event titles must be unique');
+
+  const p1066 = web1066.characters[web1066.playerId];
+  const c1066 = Object.values(web1066.counties)[0];
+  const histEvents = buildCk2EventsForPool({
+    state: web1066,
+    player: p1066,
+    vassal: p1066,
+    otherVassal: p1066,
+    county: c1066,
+    spouse: null,
+    child: null,
+    uid: (p) => `${p}_t`,
+  });
+  for (const ev of histEvents) {
+    assert.ok(ev.options.length >= 2, `Event ${ev.title} must have >= 2 options`);
+  }
+
+  const pAgot = webAgot.characters[webAgot.playerId];
+  const cAgot = Object.values(webAgot.counties)[0];
+  const agotEvents = buildCk2EventsForPool({
+    state: webAgot,
+    player: pAgot,
+    vassal: pAgot,
+    otherVassal: pAgot,
+    county: cAgot,
+    spouse: null,
+    child: null,
+    uid: (p) => `${p}_a`,
+  });
+  assert.ok(agotEvents.length < histEvents.length, 'Westeros (noFaithSystem) must omit faith-only events');
 });
 
 console.log(`\nALL ${passed} HIERARCHY & UNIT TESTS PASSED!`);

@@ -18,6 +18,7 @@ import {
 import { DYNASTY_LEGACIES, LIFESTYLE_INFO, LIFESTYLE_PERKS } from '../../data/lifestyles';
 import { TRAITS } from '../../data/traits';
 import {
+  canMarryOrBetroth,
   getCourtiers,
   getEffectiveStats,
   getImprisonChance,
@@ -38,7 +39,10 @@ interface DynastyPanelProps {
   onSetFocus: (branch: LifestyleBranch) => void;
   onUnlockPerk: (perkId: string) => void;
   onUnlockLegacy: (branch: DynastyLegacyBranch) => void;
-  onArrangeMarriage: (charAId: string, charBId: string) => void;
+  onArrangeMarriage: (charAId: string, charBId: string, matrilineal?: boolean) => void;
+  onArrangeBetrothal: (charAId: string, charBId: string, matrilineal?: boolean) => void;
+  onFulfillBetrothal: (charId: string) => void;
+  onBreakBetrothal: (charId: string) => void;
   onDisinheritChild: (childId: string) => void;
   onSendToMonastery: (childId: string) => void;
   onDesignateHeir: (childId: string) => void;
@@ -56,6 +60,9 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
   onUnlockPerk,
   onUnlockLegacy,
   onArrangeMarriage,
+  onArrangeBetrothal,
+  onFulfillBetrothal,
+  onBreakBetrothal,
   onDisinheritChild,
   onSendToMonastery,
   onDesignateHeir,
@@ -65,6 +72,7 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
   onOpenDiplomacy,
 }) => {
   const [marryingCharId, setMarryingCharId] = useState<string | null>(null);
+  const [isMatrilineal, setIsMatrilineal] = useState(false);
   const [finderQuery, setFinderQuery] = useState('');
   const [finderFilter, setFinderFilter] = useState<'all' | 'unmarried' | 'sovereigns' | 'knights' | 'oriental'>('all');
   const char = state.characters[focusedCharId] || state.characters[state.playerId];
@@ -74,6 +82,7 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
   const heir = getSuccessionHeir(state, char.id);
   const breakdown = getSuccessionBreakdown(state, char.id);
   const spouse = char.spouseId ? state.characters[char.spouseId] : null;
+  const betrothed = char.betrothedToId ? state.characters[char.betrothedToId] : null;
   const lovers = (char.loverIds || []).map((id) => state.characters[id]).filter((c) => c && c.isAlive);
   const children = char.childIds.map((id) => state.characters[id]).filter(Boolean);
   const ownedArtifacts = Object.values(state.artifacts).filter((a) => a.ownerId === char.id);
@@ -85,13 +94,16 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
 
   const stressTier = char.stress >= 200 ? 3 : char.stress >= 100 ? 2 : char.stress >= 40 ? 1 : 0;
 
-  const eligibleCandidates = marryingCharId
-    ? Object.values(state.characters).filter((cand) => {
-        const subject = state.characters[marryingCharId];
-        if (!subject || !cand.isAlive || cand.id === subject.id) return false;
-        if (cand.spouseId || cand.age < 16 || cand.imprisonedById) return false;
-        return cand.gender !== subject.gender;
-      })
+  const marryingSubject = marryingCharId ? state.characters[marryingCharId] : null;
+  const eligibleCandidates = marryingSubject
+    ? Object.values(state.characters)
+        .filter((cand) => canMarryOrBetroth(state, marryingSubject.id, cand.id).ok)
+        .sort((a, b) => {
+          const aAdultMatch = marryingSubject.age >= 16 ? (a.age >= 16 ? 0 : 1) : (a.age < 16 ? 0 : 1);
+          const bAdultMatch = marryingSubject.age >= 16 ? (b.age >= 16 ? 0 : 1) : (b.age < 16 ? 0 : 1);
+          if (aAdultMatch !== bAdultMatch) return aAdultMatch - bAdultMatch;
+          return Math.abs(a.age - marryingSubject.age) - Math.abs(b.age - marryingSubject.age);
+        })
     : [];
 
   return (
@@ -320,7 +332,7 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {/* Spouse Box */}
           <div className="p-3 rounded-xl bg-[#F4E6C5] border border-[#D4BA86]">
-            <div className="text-xs font-bold text-[#5E4124] mb-2">Royal Consort / Spouse</div>
+            <div className="text-xs font-bold text-[#5E4124] mb-2">Royal Consort / Betrothal</div>
             {spouse && spouse.isAlive ? (
               <div
                 onClick={() => onSelectChar(spouse.id)}
@@ -333,18 +345,58 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
                   </div>
                   <div className="text-xs text-[#6B4A2B]">
                     Age {spouse.age} · {state.dynasties[spouse.dynastyId]?.name}
+                    {char.marriageType === 'matrilineal' ? ' · Matrilineal' : ''}
                   </div>
                 </div>
+              </div>
+            ) : betrothed && betrothed.isAlive ? (
+              <div className="space-y-2">
+                <div
+                  onClick={() => onSelectChar(betrothed.id)}
+                  className="flex items-center gap-3 cursor-pointer"
+                >
+                  <CharacterPortrait character={betrothed} size={46} />
+                  <div>
+                    <div className="text-sm font-semibold text-[#26190F]">
+                      Betrothed to {betrothed.firstName}
+                    </div>
+                    <div className="text-xs text-[#6B4A2B]">
+                      Age {betrothed.age} · {state.dynasties[betrothed.dynastyId]?.name}
+                      {char.betrothedMatrilineal ? ' · Matrilineal' : ' · Patrilineal'}
+                    </div>
+                  </div>
+                </div>
+                {isPlayer && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {char.age >= 16 && betrothed.age >= 16 && (
+                      <button
+                        onClick={() => onFulfillBetrothal(char.id)}
+                        className="px-2.5 py-1 min-h-[34px] rounded-lg bg-[#2D6137] text-[#FBF4E2] text-[11px] font-semibold cursor-pointer"
+                      >
+                        Celebrate Wedding
+                      </button>
+                    )}
+                    <button
+                      onClick={() => onBreakBetrothal(char.id)}
+                      className="px-2.5 py-1 min-h-[34px] rounded-lg bg-[#8E2920] text-[#FBF4E2] text-[11px] font-medium cursor-pointer"
+                    >
+                      Break Betrothal
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-[#6B4A2B]">Unwed</span>
-                {isPlayer && char.age >= 16 && (
+                {isPlayer && (
                   <button
-                    onClick={() => setMarryingCharId(char.id)}
+                    onClick={() => {
+                      setIsMatrilineal(char.gender === 'female');
+                      setMarryingCharId(char.id);
+                    }}
                     className="px-3 py-1.5 min-h-[38px] rounded-lg bg-[#8E2920] text-[#FBF4E2] text-xs font-medium cursor-pointer"
                   >
-                    Find Spouse
+                    {char.age >= 16 ? 'Find Spouse' : 'Arrange Betrothal'}
                   </button>
                 )}
               </div>
@@ -422,18 +474,46 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
                               : ''}
                           </div>
                           <div className="text-[11px] text-[#6B4A2B] wrap-cell leading-snug">
-                            Age {ch.age} ·{' '}
-                            {ch.spouseId ? `Wed to ${state.characters[ch.spouseId]?.firstName}` : 'Unmarried'}
+                            Age {ch.age} · {ch.gender === 'female' ? 'Daughter' : 'Son'} ·{' '}
+                            {ch.spouseId
+                              ? `Wed to ${state.characters[ch.spouseId]?.firstName}${ch.marriageType === 'matrilineal' ? ' (Matr.)' : ''}`
+                              : ch.betrothedToId
+                              ? `Betrothed to ${state.characters[ch.betrothedToId]?.firstName}${ch.betrothedMatrilineal ? ' (Matr.)' : ''}`
+                              : ch.age < 16
+                              ? 'Unbetrothed'
+                              : 'Unmarried'}
                           </div>
                         </div>
                       </div>
-                      {isPlayer && !ch.spouseId && ch.age >= 16 && ch.isAlive && (
-                        <button
-                          onClick={() => setMarryingCharId(ch.id)}
-                          className="px-2.5 py-1.5 min-h-[38px] rounded-lg bg-[#3B5C7A] text-[#FBF4E2] text-xs font-medium shrink-0 cursor-pointer"
-                        >
-                          Marry
-                        </button>
+                      {isPlayer && ch.isAlive && !ch.spouseId && (
+                        ch.betrothedToId ? (
+                          <div className="flex flex-wrap gap-1 shrink-0">
+                            {ch.age >= 16 && (state.characters[ch.betrothedToId]?.age || 0) >= 16 && (
+                              <button
+                                onClick={() => onFulfillBetrothal(ch.id)}
+                                className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-[#2D6137] text-[#FBF4E2] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Wed
+                              </button>
+                            )}
+                            <button
+                              onClick={() => onBreakBetrothal(ch.id)}
+                              className="px-2 py-1.5 min-h-[36px] rounded-lg bg-[#8E2920] text-[#FBF4E2] text-[11px] font-medium cursor-pointer"
+                            >
+                              Break
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setIsMatrilineal(ch.gender === 'female');
+                              setMarryingCharId(ch.id);
+                            }}
+                            className="px-2.5 py-1.5 min-h-[38px] rounded-lg bg-[#3B5C7A] text-[#FBF4E2] text-xs font-medium shrink-0 cursor-pointer"
+                          >
+                            {ch.age >= 16 ? 'Marry' : 'Betroth'}
+                          </button>
+                        )
                       )}
                     </div>
 
@@ -510,12 +590,17 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
           </div>
         )}
 
-        {/* Marriage Picker Inline Sheet */}
-        {marryingCharId && (
+        {/* Marriage & Betrothal Picker Inline Sheet */}
+        {marryingCharId && marryingSubject && (
           <div className="p-3.5 rounded-xl bg-[#EFE0BE] border-2 border-[#8E2920] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-bold text-[#26190F]">
-                Select Match for {state.characters[marryingCharId]?.firstName}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-[#26190F]">
+                  {marryingSubject.age >= 16 ? 'Select Match' : 'Arrange Betrothal'} for {marryingSubject.firstName} (Age {marryingSubject.age}, {marryingSubject.gender === 'male' ? 'Male' : 'Female'})
+                </div>
+                <div className="text-[11px] text-[#6B4A2B]">
+                  Showing eligible opposite-sex, non-kin nobles. Children under 16 are betrothed until coming of age.
+                </div>
               </div>
               <button
                 onClick={() => setMarryingCharId(null)}
@@ -524,33 +609,75 @@ export const DynastyPanel: React.FC<DynastyPanelProps> = ({
                 Cancel
               </button>
             </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                aria-pressed={!isMatrilineal}
+                onClick={() => setIsMatrilineal(false)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                  !isMatrilineal
+                    ? 'bg-[#21160F] text-[#DFBE6F] border-[#8D6838]'
+                    : 'bg-[#FBF4E2] text-[#4A2E17] border-[#C6A972]'
+                }`}
+              >
+                Patrilineal (Father’s House)
+              </button>
+              <button
+                type="button"
+                aria-pressed={isMatrilineal}
+                onClick={() => setIsMatrilineal(true)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                  isMatrilineal
+                    ? 'bg-[#21160F] text-[#DFBE6F] border-[#8D6838]'
+                    : 'bg-[#FBF4E2] text-[#4A2E17] border-[#C6A972]'
+                }`}
+              >
+                Matrilineal (Mother’s House)
+              </button>
+            </div>
             {eligibleCandidates.length === 0 ? (
-              <p className="text-xs text-[#6B4A2B]">No unmarried adult nobles currently available in neighboring courts.</p>
+              <p className="text-xs text-[#6B4A2B]">No eligible opposite-sex nobles currently available.</p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
                 {eligibleCandidates.map((cand) => {
                   const cStats = getEffectiveStats(state, cand.id);
+                  const mode = canMarryOrBetroth(state, marryingSubject.id, cand.id).mode;
                   return (
                     <button
                       key={cand.id}
                       onClick={() => {
-                        onArrangeMarriage(marryingCharId, cand.id);
+                        if (mode === 'betrothal') {
+                          onArrangeBetrothal(marryingCharId, cand.id, isMatrilineal);
+                        } else {
+                          onArrangeMarriage(marryingCharId, cand.id, isMatrilineal);
+                        }
                         setMarryingCharId(null);
                       }}
-                      className="p-2.5 rounded-xl bg-[#FBF4E2] border border-[#C6A972] hover:border-[#8E2920] text-left flex items-center gap-2.5 cursor-pointer"
+                      className="p-2.5 rounded-xl bg-[#FBF4E2] border border-[#C6A972] hover:border-[#8E2920] text-left flex items-center justify-between gap-2 cursor-pointer"
                     >
-                      <CharacterPortrait character={cand} size={40} />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#26190F] wrap-cell leading-snug">
-                          {cand.titlePrefix} {cand.firstName}
-                        </div>
-                        <div className="text-[11px] text-[#6B4A2B] wrap-cell leading-snug">
-                          Age {cand.age} · {state.dynasties[cand.dynastyId]?.name}
-                        </div>
-                        <div className="text-[11px] text-[#4A2E17] font-mono-num">
-                          Dip {cStats.diplomacy} · Stw {cStats.stewardship} · Lrn {cStats.learning}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <CharacterPortrait character={cand} size={40} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#26190F] wrap-cell leading-snug">
+                            {cand.titlePrefix} {cand.firstName}
+                          </div>
+                          <div className="text-[11px] text-[#6B4A2B] wrap-cell leading-snug">
+                            Age {cand.age} · {cand.gender === 'male' ? 'M' : 'F'} · {state.dynasties[cand.dynastyId]?.name}
+                          </div>
+                          <div className="text-[11px] text-[#4A2E17] font-mono-num">
+                            Dip {cStats.diplomacy} · Stw {cStats.stewardship} · Lrn {cStats.learning}
+                          </div>
                         </div>
                       </div>
+                      <span
+                        className={`px-2 py-1 rounded text-[10px] font-bold shrink-0 ${
+                          mode === 'betrothal'
+                            ? 'bg-[#3B5C7A] text-[#FBF4E2]'
+                            : 'bg-[#8E2920] text-[#FBF4E2]'
+                        }`}
+                      >
+                        {mode === 'betrothal' ? 'Betroth' : 'Wed'}
+                      </span>
                     </button>
                   );
                 })}

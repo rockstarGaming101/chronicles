@@ -123,6 +123,9 @@ export interface Character {
   dread: number;
   stress: number; // 0-300
   spouseId: string | null;
+  betrothedToId?: string | null;
+  betrothedMatrilineal?: boolean;
+  marriageType?: 'patrilineal' | 'matrilineal';
   fatherId: string | null;
   motherId: string | null;
   childIds: string[];
@@ -411,6 +414,10 @@ export interface EventOption {
     | 'gain_hook'
     | 'grant_artifact'
     | 'develop_capital'
+    | 'fulfill_betrothal'
+    | 'break_betrothal'
+    | 'schism_catholic'
+    | 'schism_orthodox'
     | 'close_only';
 }
 
@@ -637,6 +644,7 @@ export interface GameState {
   secludedUntilYear?: number;
   plague?: PlagueOutbreak | null;
   greatHolyWar?: GreatHolyWar | null;
+  greatSchismOccurred?: boolean;
   // Trade Network & Merchant System
   tradePosts?: Record<string, TradePost>;
   tradeRoutes?: Record<string, TradeRoute>;

@@ -5,6 +5,8 @@ export interface FaithDefinition {
   id: string;
   name: string;
   family: FaithFamily;
+  parentFaith?: string;
+  splitNote?: string;
   color: string;
   headOfFaith: string;
   pluralism: 'Righteous' | 'Pluralist' | 'Fundamentalist';
@@ -25,6 +27,8 @@ export const FAITH_CATALOG: FaithDefinition[] = [
     id: 'Oriental Orthodox',
     name: 'Oriental Orthodox',
     family: 'Christian',
+    parentFaith: 'Nicene Christianity',
+    splitNote: 'Non-Chalcedonian Miaphysite branch of Nicene Christianity (Council of Chalcedon, 451 AD)',
     color: '#A8327D',
     headOfFaith: 'Coptic Pope of Alexandria & Armenian Catholicos',
     pluralism: 'Righteous',
@@ -36,28 +40,32 @@ export const FAITH_CATALOG: FaithDefinition[] = [
     pietyBonus: 0.6,
     learningBonus: 1,
     description:
-      'Rooted in the Apostolic Sees of Alexandria, Antioch, and Armenia following the Council of Chalcedon (451 AD), defending the united Miaphysite nature of Christ through ancient desert monasticism.',
+      'Nicene Christian communion of Alexandria, Antioch, Syria, Armenia, and Iberia confessing the Miaphysite formula after the Council of Chalcedon (451 AD).',
   },
   {
-    id: 'Nicene Christianity',
-    name: 'Nicene Christianity',
+    id: 'Chalcedonian Christianity',
+    name: 'Chalcedonian Christianity',
     family: 'Christian',
+    parentFaith: 'Nicene Christianity',
+    splitNote: 'Chalcedonian branch of Nicene Christianity (451–1054 AD); splits into Catholic & Orthodox in 1054 AD',
     color: '#B8332A',
-    headOfFaith: 'Pentarchy of Rome & Constantinople',
+    headOfFaith: 'Chalcedonian Pentarchy (Rome & Constantinople)',
     pluralism: 'Righteous',
     clericalMarriage: 'Allowed',
     marriageDoctrine: 'Monogamous',
-    tenets: ['Chalcedonian Creed', 'Imperial Synod', 'Sacred Monasticism'],
+    tenets: ['Nicene-Chalcedonian Creed', 'Imperial Synod', 'Sacred Monasticism'],
     holySites: ['roma', 'thracia', 'antioch', 'jerusalem', 'alexandria'],
     bonusesSummary: '+1 Diplomacy · +0.5 Monthly Piety',
     pietyBonus: 0.5,
     description:
-      'The imperial Nicene-Chalcedonian Church of Late Antiquity uniting the Patriarchates of Rome, Constantinople, and imperial dioceses.',
+      'The Chalcedonian branch of Nicene Christianity uniting Rome and Constantinople after the Council of Chalcedon (451 AD), before the Great Schism of 1054 divides it into Roman Catholic and Greek Orthodox.',
   },
   {
     id: 'Catholic',
-    name: 'Catholic',
+    name: 'Roman Catholic',
     family: 'Christian',
+    parentFaith: 'Nicene Christianity',
+    splitNote: 'Western Chalcedonian branch of Nicene Christianity · Great Schism (1054 AD)',
     color: '#C9442E',
     headOfFaith: 'Papacy of Rome',
     pluralism: 'Righteous',
@@ -68,12 +76,14 @@ export const FAITH_CATALOG: FaithDefinition[] = [
     bonusesSummary: '+0.6 Monthly Piety · Crusade & Papal Aid Access',
     pietyBonus: 0.6,
     description:
-      'Latin Western Christendom obedient to the Apostolic See of Saint Peter in Rome, bound by papal legates, crusading vows, and cathedral chapters.',
+      'Western Latin branch of Nicene & Chalcedonian Christianity obedient to the Apostolic See of Saint Peter in Rome following the Great Schism of 1054.',
   },
   {
     id: 'Orthodox',
-    name: 'Orthodox',
+    name: 'Greek Orthodox',
     family: 'Christian',
+    parentFaith: 'Nicene Christianity',
+    splitNote: 'Eastern Chalcedonian branch of Nicene Christianity · Great Schism (1054 AD)',
     color: '#732982',
     headOfFaith: 'Ecumenical Patriarchate of Constantinople',
     pluralism: 'Righteous',
@@ -85,7 +95,7 @@ export const FAITH_CATALOG: FaithDefinition[] = [
     pietyBonus: 0.5,
     stewardshipBonus: 1,
     description:
-      'Eastern Chalcedonian Orthodoxy radiating from Hagia Sophia across Greece, Anatolia, Georgia, and Kyivan Rus’.',
+      'Eastern Byzantine branch of Nicene & Chalcedonian Christianity radiating from Hagia Sophia across Greece, Anatolia, Georgia, and Kyivan Rus’ following the Great Schism of 1054.',
   },
   {
     id: 'Arian Christianity',
@@ -272,16 +282,14 @@ export function getFaithHostility(faithA: string, faithB: string): FaithHostilit
   const defA = getFaithDef(faithA);
   const defB = getFaithDef(faithB);
   if (defA.family === defB.family) {
-    if (
-      (faithA === 'Catholic' && faithB === 'Orthodox') ||
-      (faithA === 'Orthodox' && faithB === 'Catholic') ||
-      (faithA === 'Nicene Christianity' && faithB === 'Oriental Orthodox') ||
-      (faithA === 'Oriental Orthodox' && faithB === 'Nicene Christianity') ||
-      (faithA === 'Orthodox' && faithB === 'Oriental Orthodox') ||
-      (faithA === 'Oriental Orthodox' && faithB === 'Orthodox') ||
-      (faithA === 'Catholic' && faithB === 'Oriental Orthodox') ||
-      (faithA === 'Oriental Orthodox' && faithB === 'Catholic')
-    ) {
+    const niceneBranches = new Set([
+      'Nicene Christianity',
+      'Chalcedonian Christianity',
+      'Oriental Orthodox',
+      'Catholic',
+      'Orthodox',
+    ]);
+    if (niceneBranches.has(faithA) && niceneBranches.has(faithB)) {
       return 'Astray';
     }
     if (defA.family === 'Islamic' || defA.family === 'Christian') {

@@ -11,7 +11,7 @@ export const BOOKMARK_SCENARIOS: BookmarkScenario[] = [
     year: 452,
     difficulty: 'Recommended',
     summary:
-      'Refusing Attila’s gold tribute after the Council of Chalcedon, rule Constantinople with Augusta Pulcheria and Magister Militum Aspar while facing Oriental Orthodox dissent in Egypt and Syria.',
+      'Refusing Attila’s gold tribute after the Council of Chalcedon (451 AD), defend Chalcedonian Christianity (Rome & Constantinople) with Augusta Pulcheria and Aspar while facing the fellow Nicene, non-Chalcedonian Oriental Orthodox sees of Egypt and Syria.',
     illustration: 'throne',
   },
   {
@@ -43,11 +43,11 @@ export const BOOKMARK_SCENARIOS: BookmarkScenario[] = [
     eraId: '452ad',
     playerId: 'char_dioscorus_452',
     title: 'Patriarch Dioscorus · Alexandria',
-    subtitle: 'Oriental Orthodox See of Egypt · 452 AD',
+    subtitle: 'Oriental Orthodox See · 452 AD',
     year: 452,
     difficulty: 'Challenging',
     summary:
-      'One year after Chalcedon, uphold the Oriental Orthodox faith across the wealthy Nile granaries of Alexandria, Cairo, and Upper Egypt against Constantinople.',
+      'One year after the Council of Chalcedon (451 AD), lead the Oriental Orthodox wing of Nicene Christianity across the wealthy Nile granaries of Egypt, Syria, and Armenia against Constantinople’s Chalcedonian decree.',
     illustration: 'feast',
   },
   {

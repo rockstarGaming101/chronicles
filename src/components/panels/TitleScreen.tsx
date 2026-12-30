@@ -29,7 +29,7 @@ const ERA_OPTIONS: { id: HistoricalEraId; yearLabel: string; dateLabel: string; 
     yearLabel: '452 AD',
     dateLabel: '1 Jan 452',
     title: 'Aftermath of Chalcedon & Attila',
-    desc: 'Emperor Marcian, Oriental Orthodox Alexandria, Khagan Attila, Valentinian III & Shahanshah Yazdegerd II.',
+    desc: 'Chalcedonian Christianity (Rome & Constantinople, splits 1054) & Oriental Orthodox (Egypt, Syria, Armenia) — both branches of Nicene Christianity.',
   },
   {
     id: 'agot',
@@ -55,7 +55,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [selectedEra, setSelectedEra] = useState<HistoricalEraId>('1066ad');
   const [selectedTier, setSelectedTier] = useState<TitleTier>('kingdom');
-  const [mapMode, setMapMode] = useState<MapMode>('duchy');
+  const [mapMode, setMapMode] = useState<MapMode>('realm');
   const [selectedCountyId, setSelectedCountyId] = useState<string>('wessex_london');
   const [selectedRulerId, setSelectedRulerId] = useState<string>('char_william_1066');
   const [muted, setMuted] = useState<boolean>(gameAudio.muted);
@@ -129,7 +129,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     setSelectedCountyId(defCounty);
     setSelectedRulerId(defChar?.id || nextPreview.playerId);
     setSelectedTier(defChar?.rank === 'Emperor' ? 'empire' : 'kingdom');
-    setMapMode(era === 'agot' ? 'kingdom' : 'duchy');
+    setMapMode('realm');
   };
 
   const handleMapSelectCounty = (countyId: string) => {

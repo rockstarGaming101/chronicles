@@ -26,6 +26,7 @@ import {
 import { getFaithHostility } from '../../data/faiths';
 import {
   areAllied,
+  canMarryOrBetroth,
   evaluateDiplomaticAction,
   getActiveTruce,
   getDirectCounties,
@@ -72,7 +73,13 @@ interface DiplomacyPanelProps {
   onSendInsult: (targetId: string) => void;
   onExcommunicate: (targetId: string) => void;
   onStartScheme: (type: SchemeType, targetId: string) => void;
-  onProposeMarriage: (myCharId: string, theirCharId: string, theirRulerId: string, useHook: boolean) => void;
+  onProposeMarriage: (
+    myCharId: string,
+    theirCharId: string,
+    theirRulerId: string,
+    useHook: boolean,
+    matrilineal?: boolean
+  ) => void;
   onInspectCharacter: (charId: string) => void;
   onJumpToCounty: (countyId: string) => void;
   onDemandConversion: (vassalId: string, useHook: boolean) => void;
@@ -128,6 +135,7 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
   const [expandedEval, setExpandedEval] = useState<string | null>(null);
   const [mySpousePick, setMySpousePick] = useState<string>('');
   const [theirSpousePick, setTheirSpousePick] = useState<string>('');
+  const [isMatrilineal, setIsMatrilineal] = useState(false);
   const [buyCountyId, setBuyCountyId] = useState<string>('');
 
   const player = state.characters[state.playerId];
@@ -205,27 +213,29 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
         (c) =>
           c.isAlive &&
           !c.spouseId &&
-          c.age >= 16 &&
+          !c.betrothedToId &&
+          !c.imprisonedById &&
           (c.id === player.id || c.dynastyId === player.dynastyId || c.liegeId === player.id)
       ),
     [state.characters, player.id, player.dynastyId]
   );
 
-  const theirMarriageCandidates = useMemo(() => {
-    if (!selectedRuler) return [];
-    return Object.values(state.characters).filter(
-      (c) =>
-        c.isAlive &&
-        !c.spouseId &&
-        c.age >= 16 &&
-        (c.id === selectedRuler.id || c.dynastyId === selectedRuler.dynastyId || c.liegeId === selectedRuler.id)
-    );
-  }, [state.characters, selectedRuler]);
-
   const activeMyCand =
     myMarriageCandidates.find((c) => c.id === mySpousePick) || myMarriageCandidates[0] || null;
+
+  const theirMarriageCandidates = useMemo(() => {
+    if (!selectedRuler || !activeMyCand) return [];
+    return Object.values(state.characters).filter(
+      (c) =>
+        (c.id === selectedRuler.id || c.dynastyId === selectedRuler.dynastyId || c.liegeId === selectedRuler.id) &&
+        canMarryOrBetroth(state, activeMyCand.id, c.id).ok
+    );
+  }, [state, selectedRuler, activeMyCand]);
+
   const activeTheirCand =
     theirMarriageCandidates.find((c) => c.id === theirSpousePick) || theirMarriageCandidates[0] || null;
+  const activeMatchCheck =
+    activeMyCand && activeTheirCand ? canMarryOrBetroth(state, activeMyCand.id, activeTheirCand.id) : null;
 
   // Precompute visible list metrics once instead of calling getOpinion/getRealmCounties repeatedly inside render
   const listMetrics = useMemo(() => {
@@ -826,22 +836,53 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
                     )}
                 </div>
 
-                {/* Royal Marriage Alliance */}
+                {/* Royal Marriage & Betrothal Alliance */}
                 <div className="parchment-card rounded-2xl p-4 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-sm font-bold text-[#26190F]">Royal Marriage &amp; Dynastic Alliance</h4>
+                    <h4 className="text-sm font-bold text-[#26190F]">Royal Marriage &amp; Betrothal Alliance</h4>
                     <AcceptanceBadge evaluation={evalMarriage} />
                   </div>
-                  {activeMyCand && activeTheirCand ? (
+                  {activeMyCand && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={!isMatrilineal}
+                        onClick={() => setIsMatrilineal(false)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          !isMatrilineal
+                            ? 'bg-[#21160F] text-[#DFBE6F] border-[#8D6838]'
+                            : 'bg-[#FBF4E2] text-[#4A2E17] border-[#C6A972]'
+                        }`}
+                      >
+                        Patrilineal
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={isMatrilineal}
+                        onClick={() => setIsMatrilineal(true)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          isMatrilineal
+                            ? 'bg-[#21160F] text-[#DFBE6F] border-[#8D6838]'
+                            : 'bg-[#FBF4E2] text-[#4A2E17] border-[#C6A972]'
+                        }`}
+                      >
+                        Matrilineal
+                      </button>
+                    </div>
+                  )}
+                  {activeMyCand && activeTheirCand && activeMatchCheck?.ok ? (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
                       <select
                         value={activeMyCand.id}
-                        onChange={(e) => setMySpousePick(e.target.value)}
+                        onChange={(e) => {
+                          setMySpousePick(e.target.value);
+                          setTheirSpousePick('');
+                        }}
                         className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#FBF4E2] border border-[#B5945B] text-xs text-[#26190F]"
                       >
                         {myMarriageCandidates.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.firstName} ({c.age}, {c.gender === 'male' ? 'M' : 'F'})
+                            {c.firstName} ({c.age}{c.age < 16 ? '·Child' : ''}, {c.gender === 'male' ? 'M' : 'F'})
                           </option>
                         ))}
                       </select>
@@ -852,29 +893,50 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
                       >
                         {theirMarriageCandidates.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.firstName} ({c.age}, {c.gender === 'male' ? 'M' : 'F'})
+                            {c.firstName} ({c.age}{c.age < 16 ? '·Child' : ''}, {c.gender === 'male' ? 'M' : 'F'})
                           </option>
                         ))}
                       </select>
                       <button
-                        disabled={!evalMarriage.willAccept || activeMyCand.id === activeTheirCand.id}
+                        disabled={!evalMarriage.willAccept || !activeMatchCheck.ok}
                         onClick={() =>
                           onProposeMarriage(
                             activeMyCand.id,
                             activeTheirCand.id,
                             selectedRuler.id,
-                            effectiveHook
+                            effectiveHook,
+                            isMatrilineal
                           )
                         }
                         className="royal-crimson-btn py-2 px-3 min-h-[40px] rounded-xl text-xs font-semibold disabled:opacity-45 cursor-pointer"
                       >
-                        Seal Marriage Alliance
+                        {activeMatchCheck.mode === 'betrothal'
+                          ? 'Seal Betrothal Alliance'
+                          : 'Seal Marriage Alliance'}
                       </button>
                     </div>
                   ) : (
-                    <p className="text-xs text-[#6B4A2B]">
-                      No unmarried adult nobles (16+) available in both houses to arrange a wedding pact.
-                    </p>
+                    <div className="space-y-2">
+                      {activeMyCand && myMarriageCandidates.length > 1 && (
+                        <select
+                          value={activeMyCand.id}
+                          onChange={(e) => {
+                            setMySpousePick(e.target.value);
+                            setTheirSpousePick('');
+                          }}
+                          className="px-2.5 py-2 min-h-[38px] rounded-xl bg-[#FBF4E2] border border-[#B5945B] text-xs text-[#26190F]"
+                        >
+                          {myMarriageCandidates.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.firstName} ({c.age}, {c.gender === 'male' ? 'M' : 'F'})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <p className="text-xs text-[#6B4A2B]">
+                        No eligible opposite-sex, unbetrothed noble found in {selectedRuler.firstName}’s house for {activeMyCand?.firstName || 'your family'}.
+                      </p>
+                    </div>
                   )}
                 </div>
 

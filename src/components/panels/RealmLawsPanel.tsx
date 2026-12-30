@@ -109,7 +109,7 @@ export const RealmLawsPanel: React.FC<RealmLawsPanelProps> = ({
 }) => {
   const player = state.characters[state.playerId];
   const [targetFaith, setTargetFaith] = useState<string>(
-    player.faith === 'Oriental Orthodox' ? 'Nicene Christianity' : 'Oriental Orthodox'
+    player.faith === 'Oriental Orthodox' ? 'Chalcedonian Christianity' : 'Oriental Orthodox'
   );
   const [newCultureName, setNewCultureName] = useState<string>('');
   const liege = player.liegeId ? state.characters[player.liegeId] : null;
@@ -311,6 +311,14 @@ export const RealmLawsPanel: React.FC<RealmLawsPanelProps> = ({
             <div className="text-[11px] text-[#5E4124]">
               Marriage: {faithDef.marriageDoctrine} · Clerical Marriage: {faithDef.clericalMarriage} · Stance:{' '}
               {faithDef.pluralism}
+              {faithDef.parentFaith && (
+                <>
+                  {' '}· Heritage: <strong>{faithDef.parentFaith}</strong>
+                </>
+              )}
+              {faithDef.splitNote && (
+                <div className="mt-1 text-[11px] text-[#7A3F20] font-medium">{faithDef.splitNote}</div>
+              )}
             </div>
             <div className="text-[11px] text-[#2D6137] font-semibold">
               Controlled Holy Sites ({controlledHolySites.length}/{faithDef.holySites.length}):{' '}

@@ -127,6 +127,7 @@ const KINGDOM_COLORS: Record<string, string> = {
 };
 
 const FAITH_COLORS: Record<string, string> = {
+  'Chalcedonian Christianity': '#B8332A',
   'Nicene Christianity': '#B8332A',
   'Oriental Orthodox': '#A8327D',
   Catholic: '#C9442E',
@@ -693,6 +694,14 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       duchies.add(c.duchyId);
     }
     return { empires: empires.size, kingdoms: kingdoms.size, duchies: duchies.size, counties: countiesList.length };
+  }, [countiesList]);
+
+  const eraEmpireNameById = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const c of countiesList) {
+      if (!m[c.deJureEmpireId]) m[c.deJureEmpireId] = c.deJureEmpireName;
+    }
+    return m;
   }, [countiesList]);
 
   const kingdomEdges = useMemo(
@@ -1364,8 +1373,12 @@ const RealmMapInner: React.FC<RealmMapProps> = ({
       ctx.lineWidth = 2.6 * invZoom;
       ctx.fillStyle = '#FFF7E2';
       for (const reg of macroLabels) {
-        ctx.strokeText(reg.name, reg.x, reg.y + 3 * invZoom);
-        ctx.fillText(reg.name, reg.x, reg.y + 3 * invZoom);
+        const displayName =
+          mapMode === 'empire' && z < 2.1 && 'id' in reg && eraEmpireNameById[(reg as { id: string }).id]
+            ? eraEmpireNameById[(reg as { id: string }).id]
+            : reg.name;
+        ctx.strokeText(displayName, reg.x, reg.y + 3 * invZoom);
+        ctx.fillText(displayName, reg.x, reg.y + 3 * invZoom);
       }
       ctx.restore();
     }

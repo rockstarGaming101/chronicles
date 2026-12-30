@@ -1,4 +1,5 @@
 import { BUILDINGS, MEN_AT_ARMS_CATALOG } from '../data/buildings';
+import { buildCk2EventsForPool } from '../data/ck2Events';
 import {
   canFaithRaid,
   getFaithDef,
@@ -141,7 +142,7 @@ export function getEffectiveStats(state: GameState, charId: string): Attributes 
   if (fDef.learningBonus) stats.learning += fDef.learningBonus;
   if (fDef.martialBonus) stats.martial += fDef.martialBonus;
   if (fDef.stewardshipBonus) stats.stewardship += fDef.stewardshipBonus;
-  if (c.faith === 'Nicene Christianity') stats.diplomacy += 1;
+  if (c.faith === 'Chalcedonian Christianity' || c.faith === 'Nicene Christianity') stats.diplomacy += 1;
   if (c.rank !== 'Baron' && fDef.holySites.length > 0) {
     const myTop = getTopLiegeId(state, c.id);
     let heldSites = 0;
@@ -1154,6 +1155,7 @@ export function advanceSimulationDay(prev: GameState): GameState {
         return state;
       }
       state = processYearlyAging(state);
+      state = processGreatSchism(state);
     }
     state = processMonthlyEconomyAndCouncil(state);
   }
@@ -1648,7 +1650,7 @@ function processMonthlyEconomyAndCouncil(state: GameState): GameState {
       state.monthsSinceEvent = 0;
       const history = state.recentEventTitles ? [...state.recentEventTitles] : [];
       history.push(evt.title);
-      state.recentEventTitles = history.slice(-10);
+      state.recentEventTitles = history.slice(-32);
     } else {
       state.monthsSinceEvent = gap;
     }
@@ -1941,17 +1943,27 @@ function processSchemes(state: GameState) {
 function processPregnancies(state: GameState) {
   const player = state.characters[state.playerId];
   if (player && player.spouseId && state.characters[player.spouseId]?.isAlive) {
-    const wife = player.gender === 'female' ? player : state.characters[player.spouseId];
-    const husband = player.gender === 'male' ? player : state.characters[player.spouseId];
-    if (wife && husband && !wife.isPregnant && wife.age < 42 && player.childIds.length < 5 && Math.random() < 0.05) {
-      wife.isPregnant = true;
-      wife.pregnantFatherId = husband.id;
-      wife.pregnancyMonths = 0;
+    const spouse = state.characters[player.spouseId];
+    // Strictly require opposite-sex marriage for pregnancy
+    if (spouse.gender !== player.gender) {
+      const wife = player.gender === 'female' ? player : spouse;
+      const husband = player.gender === 'male' ? player : spouse;
+      if (!wife.isPregnant && wife.age >= 16 && wife.age < 42 && player.childIds.length < 6 && Math.random() < 0.05) {
+        wife.isPregnant = true;
+        wife.pregnantFatherId = husband.id;
+        wife.pregnancyMonths = 0;
+      }
     }
   }
 
   for (const c of Object.values(state.characters)) {
     if (!c.isAlive || !c.isPregnant) continue;
+    if (c.gender !== 'female') {
+      c.isPregnant = false;
+      c.pregnantFatherId = null;
+      c.pregnancyMonths = 0;
+      continue;
+    }
     c.pregnancyMonths = (c.pregnancyMonths || 0) + 1;
     if (c.pregnancyMonths >= 9) {
       c.isPregnant = false;
@@ -1961,14 +1973,26 @@ function processPregnancies(state: GameState) {
 
       const father = fatherId ? state.characters[fatherId] : null;
       const isBoy = Math.random() < 0.52;
-      const boyNames = ['Theodosius', 'Valentinian', 'Constantius', 'Theodoric', 'Ardashir', 'Kavadh', 'Cormac'];
-      const girlNames = ['Honoria', 'Justina', 'Eudocia', 'Amalasuntha', 'Purandokht', 'Brigid', 'Serena'];
+      const boyNames =
+        state.eraId === '452ad'
+          ? ['Theodosius', 'Valentinian', 'Constantius', 'Theodoric', 'Ardashir', 'Kavadh', 'Cormac', 'Aetius']
+          : state.eraId === 'agot'
+          ? ['Brandon', 'Jon', 'Robb', 'Jaime', 'Renly', 'Aegon', 'Edric', 'Quentyn']
+          : ['Richard', 'Henry', 'Geoffrey', 'Baldwin', 'Robert', 'Edward', 'Frederick', 'Alexios'];
+      const girlNames =
+        state.eraId === '452ad'
+          ? ['Honoria', 'Justina', 'Eudocia', 'Amalasuntha', 'Purandokht', 'Brigid', 'Serena', 'Pulcheria']
+          : state.eraId === 'agot'
+          ? ['Lyanna', 'Sansa', 'Arya', 'Arianne', 'Myrcella', 'Rhaenyra', 'Elia', 'Shireen']
+          : ['Matilda', 'Eleanor', 'Adela', 'Constance', 'Beatrice', 'Anna', 'Isabella', 'Margaret'];
       const name = isBoy
         ? boyNames[Math.floor(Math.random() * boyNames.length)]
         : girlNames[Math.floor(Math.random() * girlNames.length)];
 
       const childId = uid('char');
-      const dynId = father ? father.dynastyId : c.dynastyId;
+      // Respect CK2 matrilineal marriage: child inherits mother's dynasty when matrilineal
+      const isMatrilineal = c.marriageType === 'matrilineal' || father?.marriageType === 'matrilineal';
+      const dynId = isMatrilineal ? c.dynastyId : father ? father.dynastyId : c.dynastyId;
       const inheritGenius =
         (c.traits.includes('genius') || father?.traits.includes('genius')) && Math.random() < 0.35;
       const inheritHerc =
@@ -1989,8 +2013,8 @@ function processPregnancies(state: GameState) {
         isAlive: true,
         rank: 'Baron',
         primaryTitle: `Scion of ${state.dynasties[dynId]?.name || 'the Realm'}`,
-        liegeId: father?.id || c.liegeId,
-        capitalCountyId: father?.capitalCountyId || c.capitalCountyId,
+        liegeId: isMatrilineal ? c.id : father?.id || c.liegeId,
+        capitalCountyId: isMatrilineal ? c.capitalCountyId : father?.capitalCountyId || c.capitalCountyId,
         culture: c.culture,
         faith: c.faith,
         traits: childTraits,
@@ -2104,6 +2128,70 @@ function processYearlyAging(state: GameState): GameState {
       }
     }
 
+    // CK2 Betrothal coming-of-age: prompt player family or auto-wed AI couples once both turn 16
+    if (c.age >= 16 && !c.spouseId && c.betrothedToId) {
+      const partner = state.characters[c.betrothedToId];
+      if (!partner || !partner.isAlive || partner.spouseId || partner.gender === c.gender) {
+        c.betrothedToId = null;
+        c.betrothedMatrilineal = false;
+      } else if (partner.age >= 16 && c.id < partner.id) {
+        const player = state.characters[state.playerId];
+        const involvesPlayerDynasty =
+          player &&
+          (c.id === player.id ||
+            partner.id === player.id ||
+            c.dynastyId === player.dynastyId ||
+            partner.dynastyId === player.dynastyId);
+        if (involvesPlayerDynasty) {
+          const alreadyQueued = state.pendingEvents.some(
+            (ev) =>
+              ev.category === 'Betrothal Fulfilled' &&
+              ev.involvedCharacterIds.includes(c.id) &&
+              ev.involvedCharacterIds.includes(partner.id)
+          );
+          if (!alreadyQueued) {
+            state.pendingEvents.push({
+              id: uid('evt'),
+              title: `Betrothed Come of Age: ${c.firstName} & ${partner.firstName}`,
+              category: 'Betrothal Fulfilled',
+              illustration: 'feast',
+              body: `At long last both ${c.firstName} and ${partner.firstName} have reached adulthood. The lords of both houses expect the vowed ${c.betrothedMatrilineal || partner.betrothedMatrilineal ? 'matrilineal' : 'patrilineal'} marriage to be sealed beneath the altar.`,
+              involvedCharacterIds: [c.id, partner.id],
+              options: [
+                {
+                  id: 'opt_honor_betrothal',
+                  label: 'Honor the Vow & Celebrate the Wedding',
+                  effectSummary: 'Marries the betrothed pair · +50 Prestige',
+                  icon: 'heart',
+                  opinionTargetId: c.id,
+                  customAction: 'fulfill_betrothal',
+                },
+                {
+                  id: 'opt_break_betrothal',
+                  label: 'Break the Betrothal',
+                  effectSummary: '-45 Prestige · -35 Opinion with their House',
+                  icon: 'ban',
+                  opinionTargetId: c.id,
+                  customAction: 'break_betrothal',
+                },
+              ],
+            });
+          }
+        } else {
+          // AI-to-AI betrothals marry automatically at 16
+          const matrilineal = Boolean(c.betrothedMatrilineal || partner.betrothedMatrilineal);
+          c.betrothedToId = null;
+          c.betrothedMatrilineal = false;
+          partner.betrothedToId = null;
+          partner.betrothedMatrilineal = false;
+          c.spouseId = partner.id;
+          partner.spouseId = c.id;
+          c.marriageType = matrilineal ? 'matrilineal' : 'patrilineal';
+          partner.marriageType = matrilineal ? 'matrilineal' : 'patrilineal';
+        }
+      }
+    }
+
     // Aging health decline after 50
     if (c.age >= 50) {
       const decline = c.unlockedPerks.includes('iron_constitution') ? 2 : 4;
@@ -2123,6 +2211,24 @@ export function killCharacter(state: GameState, charId: string, reason: string) 
   c.isAlive = false;
   c.deathReason = reason;
   c.deathYear = state.year;
+
+  // Free surviving spouse or betrothed so they may remarry/re-betroth cleanly
+  if (c.spouseId && state.characters[c.spouseId]) {
+    const sp = state.characters[c.spouseId];
+    if (sp.spouseId === charId) {
+      sp.spouseId = null;
+      sp.marriageType = undefined;
+    }
+  }
+  if (c.betrothedToId && state.characters[c.betrothedToId]) {
+    const bt = state.characters[c.betrothedToId];
+    if (bt.betrothedToId === charId) {
+      bt.betrothedToId = null;
+      bt.betrothedMatrilineal = false;
+    }
+  }
+  c.betrothedToId = null;
+  c.betrothedMatrilineal = false;
 
   const breakdown = getSuccessionBreakdown(state, charId);
   const heir = breakdown[0]?.heir || getSuccessionHeir(state, charId);
@@ -2609,16 +2715,28 @@ function processFactionsAndAI(state: GameState) {
     });
   }
 
-  // Light Living World AI tick (AI rulers marry & chronicle neighbor politics)
+  // Light Living World AI tick (AI rulers marry opposite-sex, non-kin, unbetrothed adults)
   if (Math.random() < 0.1) {
     const unmarriedAI = Object.values(state.characters).filter(
-      (c) => c.isAlive && c.id !== player.id && !c.spouseId && c.age >= 18 && c.age <= 38 && c.rank !== 'Baron'
+      (c) =>
+        c.isAlive &&
+        c.id !== player.id &&
+        !c.spouseId &&
+        !c.betrothedToId &&
+        !c.imprisonedById &&
+        c.age >= 18 &&
+        c.age <= 38 &&
+        c.rank !== 'Baron'
     );
     const bride = unmarriedAI.find((c) => c.gender === 'female');
-    const groom = unmarriedAI.find((c) => c.gender === 'male' && c.id !== bride?.id);
+    const groom = bride
+      ? unmarriedAI.find((c) => c.gender === 'male' && canMarryOrBetroth(state, bride.id, c.id).ok)
+      : undefined;
     if (bride && groom) {
       bride.spouseId = groom.id;
       groom.spouseId = bride.id;
+      bride.marriageType = 'patrilineal';
+      groom.marriageType = 'patrilineal';
       state.chronicle.unshift({
         id: uid('chr'),
         year: state.year,
@@ -3358,6 +3476,20 @@ function generateDynamicCourtEvent(state: GameState): GameEvent {
         ],
       },
     ];
+    const spouseWs = player.spouseId && state.characters[player.spouseId]?.isAlive ? state.characters[player.spouseId] : null;
+    const childWs = player.childIds.map((cid) => state.characters[cid]).find((ch) => ch && ch.isAlive) || null;
+    wsPool.push(
+      ...buildCk2EventsForPool({
+        state,
+        player,
+        vassal: randomVassal,
+        otherVassal: secondVassal,
+        county: randomCounty,
+        spouse: spouseWs,
+        child: childWs,
+        uid,
+      })
+    );
     const recentWs = new Set(state.recentEventTitles || []);
     const freshWs = wsPool.filter((e) => !recentWs.has(e.title));
     const pickWs = freshWs.length > 0 ? freshWs : wsPool;
@@ -4650,6 +4782,21 @@ function generateDynamicCourtEvent(state: GameState): GameEvent {
     }
   );
 
+  const spouseHist = player.spouseId && state.characters[player.spouseId]?.isAlive ? state.characters[player.spouseId] : null;
+  const childHist = player.childIds.map((cid) => state.characters[cid]).find((ch) => ch && ch.isAlive) || null;
+  pool.push(
+    ...buildCk2EventsForPool({
+      state,
+      player,
+      vassal: randomVassal,
+      otherVassal: secondVassal,
+      county: randomCounty,
+      spouse: spouseHist,
+      child: childHist,
+      uid,
+    })
+  );
+
   const recentHist = new Set(state.recentEventTitles || []);
   const freshHist = pool.filter((e) => !recentHist.has(e.title));
   const pickHist = freshHist.length > 0 ? freshHist : pool;
@@ -4818,6 +4965,114 @@ export function resolveEventOption(prev: GameState, eventId: string, option: Eve
     if (heir) {
       killCharacter(state, player.id, 'Abdication Under Burden of Crown');
     }
+  } else if (option.customAction === 'fulfill_betrothal' && option.opinionTargetId) {
+    return fulfillBetrothal(state, option.opinionTargetId);
+  } else if (option.customAction === 'break_betrothal' && option.opinionTargetId) {
+    return breakBetrothal(state, option.opinionTargetId);
+  } else if (option.customAction === 'schism_catholic' || option.customAction === 'schism_orthodox') {
+    const chosenFaith = option.customAction === 'schism_catholic' ? 'Catholic' : 'Orthodox';
+    const otherFaith = chosenFaith === 'Catholic' ? 'Orthodox' : 'Catholic';
+    player.faith = chosenFaith;
+    player.piety = Math.round((player.piety || 0) + 40);
+    for (const c of Object.values(state.counties)) {
+      if (
+        c.holderId === player.id &&
+        (c.faith === 'Chalcedonian Christianity' || c.faith === 'Nicene Christianity' || c.faith === otherFaith)
+      ) {
+        c.faith = chosenFaith;
+      }
+    }
+    state.chronicle.unshift({
+      id: uid('chr'),
+      year: state.year,
+      month: state.month,
+      text: `${player.titlePrefix} ${player.firstName} aligned the realm with ${chosenFaith === 'Catholic' ? 'Rome (Roman Catholic)' : 'Constantinople (Greek Orthodox)'} in the Great Schism.`,
+      category: 'faith',
+    });
+  }
+
+  return state;
+}
+
+const WESTERN_SCHISM_EMPIRES = new Set([
+  'emp_britannia',
+  'emp_hispania',
+  'emp_francia',
+  'emp_italia',
+  'emp_hre',
+  'emp_wendish',
+  'emp_scandinavia',
+  'emp_carpathia',
+  'emp_maghreb',
+]);
+
+export function processGreatSchism(state: GameState): GameState {
+  if (state.noFaithSystem || state.eraId !== '452ad' || state.greatSchismOccurred || state.year < 1054) {
+    return state;
+  }
+
+  const isPreSchismChalcedonian = (f: string) =>
+    f === 'Chalcedonian Christianity' || f === 'Nicene Christianity';
+
+  state.greatSchismOccurred = true;
+  const player = state.characters[state.playerId];
+  const playerWasChalcedonian = Boolean(player && isPreSchismChalcedonian(player.faith));
+  let convertedCounties = 0;
+
+  for (const county of Object.values(state.counties)) {
+    if (isPreSchismChalcedonian(county.faith)) {
+      county.faith = WESTERN_SCHISM_EMPIRES.has(county.deJureEmpireId) ? 'Catholic' : 'Orthodox';
+      convertedCounties++;
+    }
+  }
+
+  for (const ch of Object.values(state.characters)) {
+    if (!isPreSchismChalcedonian(ch.faith)) continue;
+    const cap = ch.capitalCountyId ? state.counties[ch.capitalCountyId] : undefined;
+    if (cap && (cap.faith === 'Catholic' || cap.faith === 'Orthodox')) {
+      ch.faith = cap.faith;
+    } else if (cap && WESTERN_SCHISM_EMPIRES.has(cap.deJureEmpireId)) {
+      ch.faith = 'Catholic';
+    } else {
+      ch.faith = 'Orthodox';
+    }
+  }
+
+  state.chronicle.unshift({
+    id: uid('chr'),
+    year: state.year,
+    month: state.month,
+    text: `In ${state.year} AD, mutual excommunications between Rome and Constantinople tore Chalcedonian Christianity apart in the Great Schism, dividing ${convertedCounties} provinces into Roman Catholic and Greek Orthodox communions. Oriental Orthodox churches (fellow branches of Nicene Christianity) remained separate since Chalcedon (451 AD).`,
+    category: 'faith',
+  });
+
+  if (player && playerWasChalcedonian) {
+    state.pendingEvents.unshift({
+      id: uid('evt'),
+      title: `The Great Schism (${state.year} AD)`,
+      category: 'Faith & Schism',
+      illustration: 'omen',
+      body: `Mutual bulls of excommunication have fallen upon the altars of Hagia Sophia and Saint Peter’s. Chalcedonian Christianity (united since 451 AD) is shattered into the Latin West (Roman Catholic) and Greek East (Greek Orthodox), while Oriental Orthodox churches endure as fellow Nicene communions. Which Apostolic See shall your realm uphold?`,
+      flavorQuote: 'One Creed since Nicaea, now three historic communions of Christendom.',
+      isRare: true,
+      involvedCharacterIds: [player.id],
+      options: [
+        {
+          id: 'opt_schism_rome',
+          label: 'Uphold the See of Rome (Roman Catholic)',
+          effectSummary: 'Align ruler & Chalcedonian demesne with Roman Catholic · +40 Piety',
+          icon: 'cross',
+          customAction: 'schism_catholic',
+        },
+        {
+          id: 'opt_schism_constantinople',
+          label: 'Uphold Constantinople (Greek Orthodox)',
+          effectSummary: 'Align ruler & Chalcedonian demesne with Greek Orthodox · +40 Piety',
+          icon: 'crown',
+          customAction: 'schism_orthodox',
+        },
+      ],
+    });
   }
 
   return state;
@@ -5206,23 +5461,102 @@ export function sendGift(prev: GameState, targetId: string): GameState {
   return state;
 }
 
-export function arrangeMarriage(prev: GameState, charAId: string, charBId: string): GameState {
+export function areCloseKin(state: GameState, charAId: string, charBId: string): boolean {
+  const a = state.characters[charAId];
+  const b = state.characters[charBId];
+  if (!a || !b) return false;
+  if (a.id === b.id) return true;
+  // Parent / child
+  if (a.fatherId === b.id || a.motherId === b.id || b.fatherId === a.id || b.motherId === a.id) return true;
+  if (a.childIds.includes(b.id) || b.childIds.includes(a.id)) return true;
+  // Full or half siblings
+  if (a.fatherId && a.fatherId === b.fatherId) return true;
+  if (a.motherId && a.motherId === b.motherId) return true;
+  // Grandparent / grandchild
+  const aParents = [a.fatherId, a.motherId].filter(Boolean) as string[];
+  const bParents = [b.fatherId, b.motherId].filter(Boolean) as string[];
+  for (const pid of aParents) {
+    const p = state.characters[pid];
+    if (p && (p.fatherId === b.id || p.motherId === b.id)) return true;
+  }
+  for (const pid of bParents) {
+    const p = state.characters[pid];
+    if (p && (p.fatherId === a.id || p.motherId === a.id)) return true;
+  }
+  return false;
+}
+
+export function canMarryOrBetroth(
+  state: GameState,
+  charAId: string,
+  charBId: string
+): { ok: boolean; mode: 'marriage' | 'betrothal'; reason?: string } {
+  const a = state.characters[charAId];
+  const b = state.characters[charBId];
+  if (!a || !b || !a.isAlive || !b.isAlive) {
+    return { ok: false, mode: 'marriage', reason: 'Character unavailable.' };
+  }
+  if (a.id === b.id) {
+    return { ok: false, mode: 'marriage', reason: 'Cannot marry self.' };
+  }
+  if (a.gender === b.gender) {
+    return { ok: false, mode: 'marriage', reason: 'Medieval marriage requires a man and a woman.' };
+  }
+  if (a.imprisonedById || b.imprisonedById) {
+    return { ok: false, mode: 'marriage', reason: 'Imprisoned characters cannot wed or betroth.' };
+  }
+  if (a.spouseId || b.spouseId) {
+    return { ok: false, mode: 'marriage', reason: 'Already married.' };
+  }
+  if (
+    (a.betrothedToId && a.betrothedToId !== b.id) ||
+    (b.betrothedToId && b.betrothedToId !== a.id)
+  ) {
+    return { ok: false, mode: 'betrothal', reason: 'Already betrothed to another house.' };
+  }
+  if (areCloseKin(state, a.id, b.id)) {
+    return { ok: false, mode: 'marriage', reason: 'Too closely related by blood.' };
+  }
+  return {
+    ok: true,
+    mode: a.age >= 16 && b.age >= 16 ? 'marriage' : 'betrothal',
+  };
+}
+
+export function arrangeMarriage(
+  prev: GameState,
+  charAId: string,
+  charBId: string,
+  matrilineal = false
+): GameState {
+  const check = canMarryOrBetroth(prev, charAId, charBId);
+  if (!check.ok || check.mode !== 'marriage') return prev;
   const state: GameState = structuredClone(prev);
   const a = state.characters[charAId];
   const b = state.characters[charBId];
-  if (!a || !b || a.spouseId || b.spouseId || a.age < 16 || b.age < 16) return prev;
+  if (!a || !b) return prev;
+
+  a.betrothedToId = null;
+  a.betrothedMatrilineal = false;
+  b.betrothedToId = null;
+  b.betrothedMatrilineal = false;
   a.spouseId = b.id;
   b.spouseId = a.id;
+  const mType = matrilineal ? 'matrilineal' : 'patrilineal';
+  a.marriageType = mType;
+  b.marriageType = mType;
   a.opinionOverrides[b.id] = clamp((a.opinionOverrides[b.id] || 0) + 20, -100, 100);
   b.opinionOverrides[a.id] = clamp((b.opinionOverrides[a.id] || 0) + 20, -100, 100);
   const player = state.characters[state.playerId];
   if (player) player.prestige += 50;
 
+  const dynA = state.dynasties[a.dynastyId]?.name || 'the Realm';
+  const dynB = state.dynasties[b.dynastyId]?.name || 'the Realm';
   state.chronicle.unshift({
     id: uid('chr'),
     year: state.year,
     month: state.month,
-    text: `Royal wedding bells rang as ${a.firstName} and ${b.firstName} joined houses in matrimony.`,
+    text: `Royal wedding bells rang as ${a.firstName} and ${b.firstName} joined houses in ${mType} matrimony.`,
     category: 'dynasty',
   });
 
@@ -5231,7 +5565,7 @@ export function arrangeMarriage(prev: GameState, charAId: string, charBId: strin
     title: `The Marriage of ${a.firstName} & ${b.firstName}`,
     category: 'Royal Nuptials',
     illustration: 'feast',
-    body: `Beneath painted arches, lutes and long brass horns echoed as ${a.firstName} of ${state.dynasties[a.dynastyId]?.name} exchanged golden rings with ${b.firstName} of ${state.dynasties[b.dynastyId]?.name}.`,
+    body: `Beneath painted arches, lutes and long brass horns echoed as ${a.firstName} of ${dynA} exchanged golden rings with ${b.firstName} of ${dynB} in a ${mType} union.`,
     involvedCharacterIds: [a.id, b.id],
     options: [
       {
@@ -5242,6 +5576,119 @@ export function arrangeMarriage(prev: GameState, charAId: string, charBId: strin
         stressDelta: -15,
       },
     ],
+  });
+  return state;
+}
+
+export function arrangeBetrothal(
+  prev: GameState,
+  charAId: string,
+  charBId: string,
+  matrilineal = false
+): GameState {
+  const check = canMarryOrBetroth(prev, charAId, charBId);
+  if (!check.ok) return prev;
+  // If both are already adults, perform a full marriage directly
+  if (check.mode === 'marriage') return arrangeMarriage(prev, charAId, charBId, matrilineal);
+
+  const state: GameState = structuredClone(prev);
+  const a = state.characters[charAId];
+  const b = state.characters[charBId];
+  if (!a || !b) return prev;
+
+  a.betrothedToId = b.id;
+  b.betrothedToId = a.id;
+  a.betrothedMatrilineal = matrilineal;
+  b.betrothedMatrilineal = matrilineal;
+  a.opinionOverrides[b.id] = clamp((a.opinionOverrides[b.id] || 0) + 12, -100, 100);
+  b.opinionOverrides[a.id] = clamp((b.opinionOverrides[a.id] || 0) + 12, -100, 100);
+
+  const player = state.characters[state.playerId];
+  if (player) player.prestige += 25;
+
+  const dynA = state.dynasties[a.dynastyId]?.name || 'the Realm';
+  const dynB = state.dynasties[b.dynastyId]?.name || 'the Realm';
+  const mType = matrilineal ? 'matrilineal' : 'patrilineal';
+  state.chronicle.unshift({
+    id: uid('chr'),
+    year: state.year,
+    month: state.month,
+    text: `${a.firstName} (age ${a.age}) and ${b.firstName} (age ${b.age}) were sworn in ${mType} betrothal between ${dynA} and ${dynB}.`,
+    category: 'dynasty',
+  });
+
+  state.pendingEvents.push({
+    id: uid('evt'),
+    title: `Betrothal Sealed: ${a.firstName} & ${b.firstName}`,
+    category: 'Dynastic Betrothal',
+    illustration: 'feast',
+    body: `Scribes affixed twin wax seals pledging ${a.firstName} (age ${a.age}) and ${b.firstName} (age ${b.age}) to a future ${mType} marriage once both come of age at 16.`,
+    involvedCharacterIds: [a.id, b.id],
+    options: [
+      {
+        id: 'opt_betrothal_toast',
+        label: 'Honor the Promise',
+        effectSummary: '+25 Prestige · Wedding unlocks at age 16',
+        icon: 'handshake',
+        prestigeDelta: 25,
+      },
+    ],
+  });
+  return state;
+}
+
+export function fulfillBetrothal(prev: GameState, charId: string): GameState {
+  const c = prev.characters[charId];
+  if (!c || !c.betrothedToId) return prev;
+  const partner = prev.characters[c.betrothedToId];
+  if (!partner) return prev;
+  const matrilineal = Boolean(c.betrothedMatrilineal || partner.betrothedMatrilineal);
+  return arrangeMarriage(prev, c.id, partner.id, matrilineal);
+}
+
+export function breakBetrothal(prev: GameState, charId: string): GameState {
+  const state: GameState = structuredClone(prev);
+  const a = state.characters[charId];
+  if (!a || !a.betrothedToId) return prev;
+  const b = state.characters[a.betrothedToId];
+  const player = state.characters[state.playerId];
+
+  a.betrothedToId = null;
+  a.betrothedMatrilineal = false;
+  if (b) {
+    b.betrothedToId = null;
+    b.betrothedMatrilineal = false;
+    if (player) {
+      b.opinionOverrides[player.id] = clamp((b.opinionOverrides[player.id] || 0) - 35, -100, 100);
+      if (b.liegeId && state.characters[b.liegeId] && b.liegeId !== player.id) {
+        const l = state.characters[b.liegeId];
+        l.opinionOverrides[player.id] = clamp((l.opinionOverrides[player.id] || 0) - 35, -100, 100);
+      }
+      if (b.fatherId && state.characters[b.fatherId] && b.fatherId !== player.id) {
+        const f = state.characters[b.fatherId];
+        f.opinionOverrides[player.id] = clamp((f.opinionOverrides[player.id] || 0) - 30, -100, 100);
+      }
+    }
+    // Remove matching Betrothal Alliance pact if one exists
+    if (state.alliances && player) {
+      const targetRulerId = b.liegeId && b.liegeId !== b.id ? b.liegeId : b.id;
+      for (const [aid, pact] of Object.entries(state.alliances)) {
+        const matchesPair =
+          (pact.memberAId === player.id && (pact.memberBId === targetRulerId || pact.memberBId === b.id)) ||
+          (pact.memberBId === player.id && (pact.memberAId === targetRulerId || pact.memberAId === b.id));
+        if (matchesPair && pact.reason === 'Betrothal Alliance') {
+          delete state.alliances[aid];
+        }
+      }
+    }
+  }
+  if (player) player.prestige = Math.max(0, player.prestige - 45);
+  state.chronicle.unshift({
+    id: uid('chr'),
+    year: state.year,
+    month: state.month,
+    text: `The betrothal between ${a.firstName} and ${b?.firstName || 'their promised match'} was dishonorably broken (-45 Prestige).`,
+    category: 'dynasty',
   });
   return state;
 }
@@ -5806,12 +6253,18 @@ export function proposeDiplomaticMarriage(
   myCharId: string,
   theirCharId: string,
   theirRulerId: string,
-  useHook = false
+  useHook = false,
+  matrilineal = false
 ): GameState {
+  const check = canMarryOrBetroth(prev, myCharId, theirCharId);
+  if (!check.ok) return prev;
   const evalResult = evaluateDiplomaticAction(prev, 'marriage', theirRulerId, useHook);
   if (!evalResult.willAccept) return prev;
 
-  let next = arrangeMarriage(prev, myCharId, theirCharId);
+  let next =
+    check.mode === 'betrothal'
+      ? arrangeBetrothal(prev, myCharId, theirCharId, matrilineal)
+      : arrangeMarriage(prev, myCharId, theirCharId, matrilineal);
   if (next === prev) return prev;
   if (useHook) consumeHook(next, next.playerId, theirRulerId);
 
@@ -5825,10 +6278,10 @@ export function proposeDiplomaticMarriage(
       memberAId: player.id,
       memberBId: ruler.id,
       pactType: 'alliance',
-      reason: 'Marriage Alliance',
+      reason: check.mode === 'betrothal' ? 'Betrothal Alliance' : 'Marriage Alliance',
       formedYear: next.year,
     };
-    ruler.opinionOverrides[player.id] = clamp((ruler.opinionOverrides[player.id] || 0) + 22, -100, 100);
+    ruler.opinionOverrides[player.id] = clamp((ruler.opinionOverrides[player.id] || 0) + (check.mode === 'betrothal' ? 16 : 22), -100, 100);
   }
   return next;
 }
