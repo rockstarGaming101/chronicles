@@ -17,8 +17,8 @@ android {
         applicationId = "com.chronicleofcrowns.game"
         minSdk = 24
         targetSdk = resolvedTargetSdk
-        versionCode = 13
-        versionName = "3.5.0"
+        versionCode = 14
+        versionName = "3.6.0"
     }
 
     buildTypes {

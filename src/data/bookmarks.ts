@@ -23,7 +23,7 @@ export const BOOKMARK_SCENARIOS: BookmarkScenario[] = [
     year: 452,
     difficulty: 'Hard',
     summary:
-      'As Attila’s horsemen burn Aquileia and threaten Rome itself, command Flavius Aetius and Pope Leo I while Visigoths in Gaul, Gaiseric’s Vandals in Carthage, and Saxon warbands tear at the West.',
+      'As Attila’s horsemen burn Aquileia and threaten Rome itself, command Flavius Aetius and Patrician Petronius Maximus (with Pope Leo I advising as Bishop of Rome) while Visigoths in Gaul, Gaiseric’s Vandals in Carthage, and Saxon warbands tear at the West.',
     illustration: 'battle',
   },
   {
@@ -39,15 +39,15 @@ export const BOOKMARK_SCENARIOS: BookmarkScenario[] = [
     illustration: 'battle',
   },
   {
-    id: 'dioscorus_alexandria',
+    id: 'florus_alexandria',
     eraId: '452ad',
-    playerId: 'char_dioscorus_452',
-    title: 'Patriarch Dioscorus · Alexandria',
-    subtitle: 'Oriental Orthodox See · 452 AD',
+    playerId: 'char_florus_452',
+    title: 'Augustal Prefect Florus · Egypt',
+    subtitle: 'Eastern Roman Diocese of Egypt · 452 AD',
     year: 452,
     difficulty: 'Challenging',
     summary:
-      'One year after the Council of Chalcedon (451 AD), lead the Oriental Orthodox wing of Nicene Christianity across the wealthy Nile granaries of Egypt, Syria, and Armenia against Constantinople’s Chalcedonian decree.',
+      'One year after Chalcedon (451 AD) and the exile of Patriarch Dioscorus, govern Egypt and Oriens for Constantinople alongside Flavius Ardabur and Flavius Theagenes while balancing imperial loyalty with Oriental Orthodox provinces across the Nile and Syria.',
     illustration: 'feast',
   },
   {
@@ -59,7 +59,7 @@ export const BOOKMARK_SCENARIOS: BookmarkScenario[] = [
     year: 452,
     difficulty: 'Recommended',
     summary:
-      'Command the Sasanian Empire from the Tigris to Khorasan, confronting Vardan Mamikonian’s Armenian Apostolic defiance and eastern steppe rivals.',
+      'Command the Sasanian Empire from the Tigris to Khorasan, confronting Hmayeak Mamikonian’s Armenian resistance and eastern steppe rivals.',
     illustration: 'throne',
   },
   {

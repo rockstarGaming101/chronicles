@@ -106,6 +106,11 @@ const WINTER_PROGRESSIONS: { root: number; fifth: number; third: number; octave:
   ],
 ];
 
+const MASTER_LEVEL = 0.62;
+const MUSIC_LEVEL = 0.34;
+const SFX_LEVEL = 0.46;
+const UI_LEVEL = 0.34;
+
 class MedievalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -113,7 +118,6 @@ class MedievalAudioEngine {
   private uiGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private musicDuckGain: GainNode | null = null;
-  private reverbNode: ConvolverNode | null = null;
   private reverbSendGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -132,7 +136,6 @@ class MedievalAudioEngine {
   private musicBarIndex = 0;
   private musicPhraseIndex = 0;
   private musicNextBarTime = 0;
-  private activeMusicNodes: Set<AudioNode> = new Set();
 
   public muted = false;
   public musicEnabled = true;
@@ -148,35 +151,110 @@ class MedievalAudioEngine {
     }
   }
 
-  private buildStoneHallImpulse(ctx: AudioContext): AudioBuffer {
-    // 2.15s warm dark medieval cathedral / stone castle hall impulse response
-    const duration = 2.15;
-    const rate = ctx.sampleRate;
-    const length = Math.floor(rate * duration);
-    const impulse = ctx.createBuffer(2, length, rate);
+  /**
+   * Builds a lightweight, silky stereo stone-hall reverb using prime-spaced delay lines
+   * with low-pass damping and gentle cross-feedback. Avoids ConvolverNode CPU underruns
+   * and raw impulse spikes that crackle on mobile WebViews.
+   */
+  private buildStereoHallReverb(ctx: AudioContext, destination: AudioNode): GainNode {
+    const input = ctx.createGain();
+    input.gain.value = 0.3;
 
-    for (let ch = 0; ch < 2; ch++) {
-      const data = impulse.getChannelData(ch);
-      let lp = 0;
-      for (let i = 0; i < length; i++) {
-        const t = i / length;
-        const env = Math.pow(1 - t, 2.75) * (i < rate * 0.018 ? i / (rate * 0.018) : 1);
-        const white = Math.random() * 2 - 1;
-        // One-pole low-pass darkening over time so reverb sounds like warm stone, not bright hiss
-        const damp = 0.28 + 0.48 * t;
-        lp = lp * damp + white * (1 - damp);
-        data[i] = lp * env * 0.65;
-      }
-      // Subtle early stone-wall reflections for spatial depth
-      const reflections = [0.021, 0.037, 0.059, 0.089, 0.123];
-      for (let r = 0; r < reflections.length; r++) {
-        const idx = Math.floor((reflections[r] + ch * 0.004) * rate);
-        if (idx < length) {
-          data[idx] += (0.24 - r * 0.035) * (r % 2 === 0 ? 1 : -1);
-        }
-      }
+    // Roll off sub-bass mud and high-frequency hiss before entering the hall
+    const preHp = ctx.createBiquadFilter();
+    preHp.type = 'highpass';
+    preHp.frequency.value = 150;
+    preHp.Q.value = 0.5;
+
+    const preLp = ctx.createBiquadFilter();
+    preLp.type = 'lowpass';
+    preLp.frequency.value = 2150;
+    preLp.Q.value = 0.5;
+
+    input.connect(preHp);
+    preHp.connect(preLp);
+
+    const delayL = ctx.createDelay(0.5);
+    const delayR = ctx.createDelay(0.5);
+    delayL.delayTime.value = 0.089;
+    delayR.delayTime.value = 0.131;
+
+    const dampL = ctx.createBiquadFilter();
+    dampL.type = 'lowpass';
+    dampL.frequency.value = 1800;
+    dampL.Q.value = 0.45;
+
+    const dampR = ctx.createBiquadFilter();
+    dampR.type = 'lowpass';
+    dampR.frequency.value = 1650;
+    dampR.Q.value = 0.45;
+
+    const fbL = ctx.createGain();
+    const fbR = ctx.createGain();
+    fbL.gain.value = 0.38;
+    fbR.gain.value = 0.38;
+
+    const crossLtoR = ctx.createGain();
+    const crossRtoL = ctx.createGain();
+    crossLtoR.gain.value = 0.15;
+    crossRtoL.gain.value = 0.15;
+
+    const wetOut = ctx.createGain();
+    wetOut.gain.value = 0.42;
+
+    preLp.connect(delayL);
+    preLp.connect(delayR);
+
+    delayL.connect(dampL);
+    delayR.connect(dampR);
+
+    dampL.connect(fbL);
+    dampR.connect(fbR);
+    fbL.connect(delayL);
+    fbR.connect(delayR);
+
+    dampL.connect(crossLtoR);
+    crossLtoR.connect(delayR);
+    dampR.connect(crossRtoL);
+    crossRtoL.connect(delayL);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panL = ctx.createStereoPanner();
+      const panR = ctx.createStereoPanner();
+      panL.pan.value = -0.55;
+      panR.pan.value = 0.55;
+      dampL.connect(panL);
+      dampR.connect(panR);
+      panL.connect(wetOut);
+      panR.connect(wetOut);
+    } else {
+      dampL.connect(wetOut);
+      dampR.connect(wetOut);
     }
-    return impulse;
+
+    wetOut.connect(destination);
+    return input;
+  }
+
+  /**
+   * Builds a smooth, warm brown-pink noise buffer (3.0s) free of harsh digital crackle
+   * or loop-boundary pops.
+   */
+  private buildWarmNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * 3.0);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let brown = 0;
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      brown = (brown + 0.022 * white) / 1.022;
+      lp = lp * 0.72 + brown * 0.28;
+      // Gentle cosine fade at edges so looping never clicks
+      const edge = Math.min(i / 2048, (len - 1 - i) / 2048, 1);
+      data[i] = lp * 3.0 * edge;
+    }
+    return buf;
   }
 
   private ensureContext(): AudioContext | null {
@@ -187,50 +265,44 @@ class MedievalAudioEngine {
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
 
-      // Master chain: soft warm silk low-pass -> gentle glue compressor -> master gain -> output
-      const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.value = -16;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 3.2;
-      compressor.attack.value = 0.012;
-      compressor.release.value = 0.22;
-
+      // Master chain: warm silk low-pass -> transparent soft limiter -> master gain -> output
       const warmShelf = this.ctx.createBiquadFilter();
       warmShelf.type = 'lowpass';
-      warmShelf.frequency.value = 6800;
-      warmShelf.Q.value = 0.5;
+      warmShelf.frequency.value = 4800;
+      warmShelf.Q.value = 0.42;
+
+      const compressor = this.ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 24;
+      compressor.ratio.value = 2.2;
+      compressor.attack.value = 0.025;
+      compressor.release.value = 0.28;
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.88;
+      this.masterGain.gain.value = MASTER_LEVEL;
 
       warmShelf.connect(compressor);
       compressor.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
 
-      // Cathedral / great-hall reverb bus
-      this.reverbNode = this.ctx.createConvolver();
-      this.reverbNode.buffer = this.buildStoneHallImpulse(this.ctx);
-
-      this.reverbSendGain = this.ctx.createGain();
-      this.reverbSendGain.gain.value = 0.42;
-      this.reverbSendGain.connect(this.reverbNode);
-      this.reverbNode.connect(warmShelf);
+      // Lightweight stereo hall reverb bus (no ConvolverNode CPU spikes)
+      this.reverbSendGain = this.buildStereoHallReverb(this.ctx, warmShelf);
 
       // SFX bus
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = 0.9;
+      this.sfxGain.gain.value = SFX_LEVEL;
       this.sfxGain.connect(warmShelf);
       const sfxVerb = this.ctx.createGain();
-      sfxVerb.gain.value = 0.48;
+      sfxVerb.gain.value = 0.34;
       this.sfxGain.connect(sfxVerb);
       sfxVerb.connect(this.reverbSendGain);
 
-      // Intimate UI bus (mostly dry oak/vellum feel with a tiny whisper of room air so rapid clicks never get tiring)
+      // Intimate UI bus (dry carved oak/harp touch with a whisper of room air)
       this.uiGain = this.ctx.createGain();
-      this.uiGain.gain.value = 0.72;
+      this.uiGain.gain.value = UI_LEVEL;
       this.uiGain.connect(warmShelf);
       const uiVerb = this.ctx.createGain();
-      uiVerb.gain.value = 0.12;
+      uiVerb.gain.value = 0.08;
       this.uiGain.connect(uiVerb);
       uiVerb.connect(this.reverbSendGain);
 
@@ -239,29 +311,15 @@ class MedievalAudioEngine {
       this.musicDuckGain.gain.value = 1.0;
 
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = 0.52;
+      this.musicGain.gain.value = MUSIC_LEVEL;
       this.musicGain.connect(this.musicDuckGain);
       this.musicDuckGain.connect(warmShelf);
       const musicVerb = this.ctx.createGain();
-      musicVerb.gain.value = 0.78;
+      musicVerb.gain.value = 0.45;
       this.musicDuckGain.connect(musicVerb);
       musicVerb.connect(this.reverbSendGain);
 
-      // Pre-build 2s pink-ish noise buffer for parchment, steel, drums, breath & northern wind
-      const len = Math.floor(this.ctx.sampleRate * 2.0);
-      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      let b0 = 0;
-      let b1 = 0;
-      let b2 = 0;
-      for (let i = 0; i < len; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + white * 0.029;
-        b1 = 0.985 * b1 + white * 0.032;
-        b2 = 0.95 * b2 + white * 0.048;
-        data[i] = (b0 + b1 + b2 + white * 0.16) * 0.52;
-      }
-      this.noiseBuffer = buf;
+      this.noiseBuffer = this.buildWarmNoiseBuffer(this.ctx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -277,7 +335,6 @@ class MedievalAudioEngine {
       window.clearTimeout(this.idleSuspendTimer);
       this.idleSuspendTimer = null;
     }
-    // Never suspend while background music is actively playing!
     if (this.musicPlaying && this.musicEnabled && !this.muted && !this.bgPaused) {
       return;
     }
@@ -287,7 +344,7 @@ class MedievalAudioEngine {
       if (this.ctx && this.ctx.state === 'running') {
         this.ctx.suspend().catch(() => {});
       }
-    }, 4000);
+    }, 4500);
   }
 
   private clearStingerTimers() {
@@ -305,15 +362,30 @@ class MedievalAudioEngine {
     this.stingerTimers.push(id);
   }
 
-  private duckMusic(durationSec = 1.6, duckLevel = 0.34) {
+  private duckMusic(durationSec = 1.6, duckLevel = 0.36) {
     if (!this.ctx || !this.musicDuckGain) return;
     const now = this.ctx.currentTime;
     const g = this.musicDuckGain.gain;
     g.cancelScheduledValues(now);
     g.setValueAtTime(Math.max(0.05, g.value), now);
-    g.linearRampToValueAtTime(duckLevel, now + 0.08);
+    g.linearRampToValueAtTime(duckLevel, now + 0.12);
     g.setValueAtTime(duckLevel, now + durationSec * 0.55);
-    g.linearRampToValueAtTime(1.0, now + durationSec + 0.45);
+    g.linearRampToValueAtTime(1.0, now + durationSec + 0.55);
+  }
+
+  /**
+   * Disconnects finished audio nodes cleanly so long WebView sessions never leak voices.
+   */
+  private cleanupOnEnd(src: AudioScheduledSourceNode, nodes: AudioNode[]) {
+    src.onended = () => {
+      for (const n of nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          // Ignore already disconnected nodes
+        }
+      }
+    };
   }
 
   public unlock() {
@@ -365,11 +437,12 @@ class MedievalAudioEngine {
       window.clearTimeout(this.idleSuspendTimer);
       this.idleSuspendTimer = null;
     }
-    this.musicGain.gain.cancelScheduledValues(ctx.currentTime);
-    this.musicGain.gain.setValueAtTime(0.001, ctx.currentTime);
-    this.musicGain.gain.linearRampToValueAtTime(0.52, ctx.currentTime + 1.4);
+    const now = ctx.currentTime;
+    this.musicGain.gain.cancelScheduledValues(now);
+    this.musicGain.gain.setValueAtTime(0.0001, now);
+    this.musicGain.gain.linearRampToValueAtTime(MUSIC_LEVEL, now + 1.4);
 
-    this.musicNextBarTime = ctx.currentTime + 0.12;
+    this.musicNextBarTime = now + 0.14;
     this.scheduleNextBar();
   }
 
@@ -382,10 +455,8 @@ class MedievalAudioEngine {
     if (this.ctx && this.musicGain) {
       const now = this.ctx.currentTime;
       this.musicGain.gain.cancelScheduledValues(now);
-      this.musicGain.gain.setTargetAtTime(0.001, now, 0.12);
+      this.musicGain.gain.setTargetAtTime(0.0001, now, 0.14);
     }
-    // Gently release active scheduled music nodes
-    this.activeMusicNodes.clear();
   }
 
   public setBackgroundPaused(paused: boolean) {
@@ -410,7 +481,7 @@ class MedievalAudioEngine {
         this.ctx.resume().catch(() => {});
       }
       if (this.musicEnabled && this.musicPlaying && this.ctx) {
-        this.musicNextBarTime = this.ctx.currentTime + 0.18;
+        this.musicNextBarTime = this.ctx.currentTime + 0.2;
         this.scheduleNextBar();
       } else {
         this.scheduleIdleSuspend();
@@ -421,7 +492,7 @@ class MedievalAudioEngine {
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.88, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : MASTER_LEVEL, this.ctx.currentTime, 0.05);
     }
     if (muted) {
       this.clearStingerTimers();
@@ -441,7 +512,7 @@ class MedievalAudioEngine {
       this.ensureContext();
       if (this.musicEnabled) {
         if (this.musicPlaying && this.ctx) {
-          this.musicNextBarTime = this.ctx.currentTime + 0.15;
+          this.musicNextBarTime = this.ctx.currentTime + 0.18;
           this.scheduleNextBar();
         } else {
           this.startMusic();
@@ -450,46 +521,46 @@ class MedievalAudioEngine {
     }
   }
 
-  // ==================== ACOUSTIC MEDIEVAL INSTRUMENTS ====================
+  // ==================== WARM CLICK-FREE MEDIEVAL INSTRUMENTS ====================
 
-  private playFrameDrum(startTime: number, level = 0.2, pitch = 112, bus?: AudioNode) {
+  private playFrameDrum(startTime: number, level = 0.22, pitch = 108, bus?: AudioNode) {
     const ctx = this.ctx;
     const out = bus || this.sfxGain;
     if (!ctx || !out) return;
 
-    // Warm resonant bodhrán / goatskin shell
+    // Warm resonant bodhrán / goatskin shell (click-free ramp from 0.0001)
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(pitch * 1.18, startTime);
-    osc.frequency.exponentialRampToValueAtTime(pitch * 0.44, startTime + 0.18);
+    osc.frequency.setValueAtTime(pitch * 1.15, startTime);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(40, pitch * 0.45), startTime + 0.2);
 
-    gain.gain.setValueAtTime(0.001, startTime);
-    gain.gain.linearRampToValueAtTime(level, startTime + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.34);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(level, startTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.34);
 
     osc.connect(gain);
     gain.connect(out);
+    this.cleanupOnEnd(osc, [osc, gain]);
     osc.start(startTime);
-    osc.stop(startTime + 0.36);
+    osc.stop(startTime + 0.38);
 
-    // Subtle beater / palm strike transient
-    if (this.noiseBuffer) {
-      const n = ctx.createBufferSource();
-      n.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(pitch * 3.1, startTime);
-      bp.Q.setValueAtTime(1.6, startTime);
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(level * 0.42, startTime);
-      ng.gain.exponentialRampToValueAtTime(0.001, startTime + 0.065);
-      n.connect(bp);
-      bp.connect(ng);
-      ng.connect(out);
-      n.start(startTime);
-      n.stop(startTime + 0.08);
-    }
+    // Soft padded mallet thump (strictly low-passed & ramped from 0.0001 — zero pop)
+    const mallet = ctx.createOscillator();
+    const mg = ctx.createGain();
+    mallet.type = 'triangle';
+    mallet.frequency.setValueAtTime(pitch * 2.1, startTime);
+    mallet.frequency.exponentialRampToValueAtTime(Math.max(60, pitch * 0.9), startTime + 0.045);
+
+    mg.gain.setValueAtTime(0.0001, startTime);
+    mg.gain.linearRampToValueAtTime(level * 0.28, startTime + 0.008);
+    mg.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.065);
+
+    mallet.connect(mg);
+    mg.connect(out);
+    this.cleanupOnEnd(mallet, [mallet, mg]);
+    mallet.start(startTime);
+    mallet.stop(startTime + 0.085);
   }
 
   private playNoiseBurst(
@@ -498,31 +569,35 @@ class MedievalAudioEngine {
     dur: number,
     level: number,
     startTime?: number,
-    filterType: BiquadFilterType = 'bandpass',
+    filterType: BiquadFilterType = 'lowpass',
     bus?: AudioNode
   ) {
     const ctx = this.ctx;
     const out = bus || this.sfxGain;
     if (!ctx || !out || !this.noiseBuffer) return;
     const now = startTime ?? ctx.currentTime;
+
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
+    src.loop = true;
 
     const filter = ctx.createBiquadFilter();
     filter.type = filterType;
-    filter.frequency.setValueAtTime(filterFreq, now);
-    filter.Q.setValueAtTime(q, now);
+    filter.frequency.setValueAtTime(Math.min(3400, filterFreq), now);
+    filter.Q.setValueAtTime(Math.min(2.2, q), now);
 
+    const safeAttack = Math.max(0.012, Math.min(0.08, dur * 0.22));
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(level, now + Math.min(0.025, dur * 0.2));
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(level, now + safeAttack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     src.connect(filter);
     filter.connect(gain);
     gain.connect(out);
-    src.start(now);
-    src.stop(now + dur + 0.03);
+    this.cleanupOnEnd(src, [src, filter, gain]);
+    src.start(now, Math.random() * 1.4);
+    src.stop(now + dur + 0.04);
   }
 
   private playLuteNote(freq: number, startTime: number, dur = 1.4, level = 0.14, bus?: AudioNode) {
@@ -532,71 +607,79 @@ class MedievalAudioEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.min(3600, freq * 6.5), startTime);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(280, freq * 1.45), startTime + dur * 0.65);
-    filter.Q.value = 1.1;
+    filter.frequency.setValueAtTime(Math.min(2600, freq * 4.4), startTime);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(240, freq * 1.35), startTime + dur * 0.65);
+    filter.Q.value = 0.7;
 
     const bodyGain = ctx.createGain();
-    bodyGain.gain.setValueAtTime(0.001, startTime);
-    bodyGain.gain.linearRampToValueAtTime(level, startTime + 0.008);
-    bodyGain.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    bodyGain.gain.setValueAtTime(0.0001, startTime);
+    bodyGain.gain.linearRampToValueAtTime(level, startTime + 0.012);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
-    // Warm plucked double-course string (subtle chorusing like real medieval lute)
+    // Warm gut-string medieval lute / harp (triangle + pure sine overtone, NO harsh sawtooth or noise burst)
     const o1 = ctx.createOscillator();
     o1.type = 'triangle';
     o1.frequency.setValueAtTime(freq, startTime);
 
     const o2 = ctx.createOscillator();
-    o2.type = 'sawtooth';
-    o2.frequency.setValueAtTime(freq * 1.0022, startTime);
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(freq * 2, startTime);
     const o2g = ctx.createGain();
-    o2g.gain.value = 0.3;
+    o2g.gain.setValueAtTime(0.24, startTime);
+    o2g.gain.exponentialRampToValueAtTime(0.02, startTime + dur * 0.45);
+
+    const o3 = ctx.createOscillator();
+    o3.type = 'sine';
+    o3.frequency.setValueAtTime(freq * 1.002, startTime);
+    const o3g = ctx.createGain();
+    o3g.gain.value = 0.35;
 
     o1.connect(filter);
     o2.connect(o2g);
     o2g.connect(filter);
+    o3.connect(o3g);
+    o3g.connect(filter);
     filter.connect(bodyGain);
     bodyGain.connect(out);
 
+    this.cleanupOnEnd(o1, [o1, o2, o2g, o3, o3g, filter, bodyGain]);
     o1.start(startTime);
     o2.start(startTime);
-    o1.stop(startTime + dur + 0.05);
-    o2.stop(startTime + dur + 0.05);
-
-    // Tiny fingernail pluck transient
-    if (this.noiseBuffer) {
-      this.playNoiseBurst(Math.min(4200, freq * 5.2), 2.4, 0.028, level * 0.3, startTime, 'bandpass', out);
-    }
+    o3.start(startTime);
+    const stopAt = startTime + dur + 0.05;
+    o1.stop(stopAt);
+    o2.stop(stopAt);
+    o3.stop(stopAt);
   }
 
-  private playFluteNote(freq: number, startTime: number, dur = 1.2, level = 0.11, bus?: AudioNode) {
+  private playFluteNote(freq: number, startTime: number, dur = 1.2, level = 0.1, bus?: AudioNode) {
     const ctx = this.ctx;
     const out = bus || this.sfxGain;
     if (!ctx || !out || freq <= 0) return;
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.001, startTime);
-    env.gain.linearRampToValueAtTime(level, startTime + 0.09);
-    env.gain.setValueAtTime(level * 0.9, startTime + Math.max(0.11, dur - 0.16));
-    env.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(level, startTime + Math.min(0.11, dur * 0.25));
+    env.gain.setValueAtTime(level * 0.88, startTime + Math.max(0.14, dur - 0.18));
+    env.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
+    // Pure woody recorder tone (no noisy breath hiss)
     const o1 = ctx.createOscillator();
     o1.type = 'sine';
     o1.frequency.setValueAtTime(freq, startTime);
 
     const o2 = ctx.createOscillator();
-    o2.type = 'triangle';
+    o2.type = 'sine';
     o2.frequency.setValueAtTime(freq * 2, startTime);
     const o2g = ctx.createGain();
-    o2g.gain.value = 0.09;
+    o2g.gain.value = 0.065;
 
-    // Gentle player vibrato entering softly after note attack
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     lfo.type = 'sine';
-    lfo.frequency.value = 4.9;
+    lfo.frequency.value = 4.6;
     lfoGain.gain.setValueAtTime(0, startTime);
-    lfoGain.gain.linearRampToValueAtTime(freq * 0.0085, startTime + Math.min(0.28, dur * 0.4));
+    lfoGain.gain.linearRampToValueAtTime(freq * 0.0065, startTime + Math.min(0.32, dur * 0.45));
     lfo.connect(lfoGain);
     lfoGain.connect(o1.frequency);
 
@@ -605,50 +688,58 @@ class MedievalAudioEngine {
     o2g.connect(env);
     env.connect(out);
 
-    // Subtle wooden breath whisper
-    this.playNoiseBurst(freq * 2.4, 3.6, Math.min(0.24, dur * 0.45), level * 0.22, startTime, 'bandpass', out);
-
+    this.cleanupOnEnd(o1, [o1, o2, o2g, lfo, lfoGain, env]);
     o1.start(startTime);
     o2.start(startTime);
     lfo.start(startTime);
-    o1.stop(startTime + dur + 0.04);
-    o2.stop(startTime + dur + 0.04);
-    lfo.stop(startTime + dur + 0.04);
+    const stopAt = startTime + dur + 0.05;
+    o1.stop(stopAt);
+    o2.stop(stopAt);
+    lfo.stop(stopAt);
   }
 
   private playStringPad(freqs: number[], startTime: number, dur = 3.6, level = 0.065, bus?: AudioNode) {
     const ctx = this.ctx;
     const out = bus || this.sfxGain;
-    if (!ctx || !out) return;
+    if (!ctx || !out || freqs.length === 0) return;
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(360, startTime);
-    filter.frequency.linearRampToValueAtTime(760, startTime + dur * 0.42);
-    filter.frequency.linearRampToValueAtTime(320, startTime + dur);
-    filter.Q.value = 0.7;
+    filter.frequency.setValueAtTime(320, startTime);
+    filter.frequency.linearRampToValueAtTime(640, startTime + dur * 0.42);
+    filter.frequency.linearRampToValueAtTime(290, startTime + dur);
+    filter.Q.value = 0.5;
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.001, startTime);
-    env.gain.linearRampToValueAtTime(level, startTime + Math.min(0.65, dur * 0.25));
-    env.gain.setValueAtTime(level * 0.9, startTime + dur * 0.65);
-    env.gain.exponentialRampToValueAtTime(0.001, startTime + dur + 0.2);
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(level, startTime + Math.min(0.75, dur * 0.28));
+    env.gain.setValueAtTime(level * 0.88, startTime + dur * 0.66);
+    env.gain.exponentialRampToValueAtTime(0.0001, startTime + dur + 0.22);
 
     filter.connect(env);
     env.connect(out);
 
+    const created: AudioNode[] = [filter, env];
+    let firstOsc: OscillatorNode | null = null;
+
+    // Velvet chamber-string consort using warm detuned triangles & sines (zero sawtooth buzz)
+    const stopAt = startTime + dur + 0.28;
     for (const f of freqs) {
-      // Bowed pair slightly detuned for warm chamber-string ensemble richness
-      const detunes = [-5.5, 5.5];
-      for (const cents of detunes) {
+      for (const cents of [-3.5, 3.5]) {
         const osc = ctx.createOscillator();
-        osc.type = 'sawtooth';
+        osc.type = cents < 0 ? 'triangle' : 'sine';
         osc.frequency.setValueAtTime(f, startTime);
         osc.detune.setValueAtTime(cents, startTime);
         osc.connect(filter);
         osc.start(startTime);
-        osc.stop(startTime + dur + 0.25);
+        osc.stop(stopAt);
+        created.push(osc);
+        if (!firstOsc) firstOsc = osc;
       }
+    }
+
+    if (firstOsc) {
+      this.cleanupOnEnd(firstOsc, created);
     }
   }
 
@@ -659,31 +750,50 @@ class MedievalAudioEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.max(220, freq * 1.4), startTime);
-    filter.frequency.linearRampToValueAtTime(Math.min(1800, freq * 4.4), startTime + Math.min(0.14, dur * 0.28));
-    filter.frequency.exponentialRampToValueAtTime(Math.max(260, freq * 1.8), startTime + dur);
-    filter.Q.value = 1.6;
+    filter.frequency.setValueAtTime(Math.max(200, freq * 1.25), startTime);
+    filter.frequency.linearRampToValueAtTime(Math.min(1350, freq * 3.1), startTime + Math.min(0.16, dur * 0.28));
+    filter.frequency.exponentialRampToValueAtTime(Math.max(220, freq * 1.5), startTime + dur);
+    filter.Q.value = 1.05;
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.001, startTime);
-    env.gain.linearRampToValueAtTime(level, startTime + 0.065);
-    env.gain.setValueAtTime(level * 0.85, startTime + Math.max(0.09, dur - 0.16));
-    env.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(level, startTime + Math.min(0.085, dur * 0.22));
+    env.gain.setValueAtTime(level * 0.85, startTime + Math.max(0.12, dur - 0.18));
+    env.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
     filter.connect(env);
     env.connect(out);
 
-    // Dual detuned bronze horns
-    for (const cents of [-4.5, 4.5]) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, startTime);
-      osc.detune.setValueAtTime(cents, startTime);
-      osc.connect(filter);
-      osc.start(startTime);
-      osc.stop(startTime + dur + 0.06);
-    }
-    this.playNoiseBurst(freq * 2.2, 1.5, 0.06, level * 0.26, startTime, 'bandpass', out);
+    // Warm medieval bronze horn: dual detuned triangles + smooth fundamental sine
+    const o1 = ctx.createOscillator();
+    o1.type = 'triangle';
+    o1.frequency.setValueAtTime(freq, startTime);
+    o1.detune.setValueAtTime(-3.5, startTime);
+
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.setValueAtTime(freq, startTime);
+    o2.detune.setValueAtTime(3.5, startTime);
+
+    const o3 = ctx.createOscillator();
+    o3.type = 'sine';
+    o3.frequency.setValueAtTime(freq * 0.5, startTime);
+    const o3g = ctx.createGain();
+    o3g.gain.value = 0.26;
+
+    o1.connect(filter);
+    o2.connect(filter);
+    o3.connect(o3g);
+    o3g.connect(filter);
+
+    this.cleanupOnEnd(o1, [o1, o2, o3, o3g, filter, env]);
+    o1.start(startTime);
+    o2.start(startTime);
+    o3.start(startTime);
+    const stopAt = startTime + dur + 0.06;
+    o1.stop(stopAt);
+    o2.stop(stopAt);
+    o3.stop(stopAt);
   }
 
   private playBronzeBell(baseFreq: number, startTime: number, dur = 2.6, level = 0.095, bus?: AudioNode) {
@@ -691,14 +801,14 @@ class MedievalAudioEngine {
     const out = bus || this.sfxGain;
     if (!ctx || !out) return;
 
-    // Authentic bronze church bell partial ratios (hum, prime, minor-third tierce, quint, nominal, superquint)
+    // Authentic bronze church bell partial ratios (pure sine partials — silky & crystal clear)
     const partials: [number, number, number][] = [
-      [0.5, 0.55, 1.25],
+      [0.5, 0.52, 1.25],
       [1.0, 1.0, 1.0],
-      [1.2, 0.65, 0.82],
-      [1.5, 0.42, 0.65],
-      [2.0, 0.68, 0.52],
-      [2.756, 0.28, 0.3],
+      [1.2, 0.55, 0.8],
+      [1.5, 0.36, 0.62],
+      [2.0, 0.56, 0.5],
+      [2.756, 0.2, 0.28],
     ];
 
     for (const [ratio, amp, decayScale] of partials) {
@@ -706,11 +816,12 @@ class MedievalAudioEngine {
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(baseFreq * ratio, startTime);
-      gain.gain.setValueAtTime(0.001, startTime);
-      gain.gain.linearRampToValueAtTime(level * amp, startTime + 0.008);
-      gain.gain.exponentialRampToValueAtTime(0.0008, startTime + dur * decayScale);
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(level * amp, startTime + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur * decayScale);
       osc.connect(gain);
       gain.connect(out);
+      this.cleanupOnEnd(osc, [osc, gain]);
       osc.start(startTime);
       osc.stop(startTime + dur * decayScale + 0.05);
     }
@@ -724,8 +835,8 @@ class MedievalAudioEngine {
     const bus = this.musicGain;
     if (!ctx || !bus) return;
 
-    if (this.musicNextBarTime < ctx.currentTime + 0.05) {
-      this.musicNextBarTime = ctx.currentTime + 0.08;
+    if (this.musicNextBarTime < ctx.currentTime + 0.06) {
+      this.musicNextBarTime = ctx.currentTime + 0.1;
     }
 
     const t0 = this.musicNextBarTime;
@@ -741,54 +852,55 @@ class MedievalAudioEngine {
     const barIdx = this.musicBarIndex % prog.length;
     const chord = prog[barIdx];
 
-    const beatSec = mood === 'war' ? 0.56 : mood === 'winter' ? 0.88 : mood === 'menu' ? 0.82 : 0.74;
+    const beatSec = mood === 'war' ? 0.58 : mood === 'winter' ? 0.9 : mood === 'menu' ? 0.84 : 0.76;
     const barSec = beatSec * 4;
 
-    // 1. Warm bowed string pad (every bar, breathing quietly like a medieval string consort)
+    // 1. Warm velvet chamber-string pad
     this.playStringPad(
       [chord.root, chord.fifth, barIdx % 2 === 0 ? chord.third : chord.octave],
       t0,
-      barSec + 0.6,
-      mood === 'winter' ? 0.042 : mood === 'war' ? 0.052 : 0.048,
+      barSec + 0.65,
+      mood === 'winter' ? 0.055 : mood === 'war' ? 0.068 : 0.062,
       bus
     );
 
     if (mood === 'war') {
       // Martial war-drum bodhrán cadence
-      this.playFrameDrum(t0, 0.14, 96, bus);
-      this.playFrameDrum(t0 + beatSec * 1.5, 0.085, 118, bus);
-      this.playFrameDrum(t0 + beatSec * 2, 0.11, 92, bus);
-      this.playFrameDrum(t0 + beatSec * 3, 0.075, 116, bus);
-      this.playFrameDrum(t0 + beatSec * 3.5, 0.095, 108, bus);
+      this.playFrameDrum(t0, 0.15, 96, bus);
+      this.playFrameDrum(t0 + beatSec * 1.5, 0.09, 116, bus);
+      this.playFrameDrum(t0 + beatSec * 2, 0.12, 92, bus);
+      this.playFrameDrum(t0 + beatSec * 3, 0.08, 114, bus);
+      this.playFrameDrum(t0 + beatSec * 3.5, 0.1, 106, bus);
 
-      // Driving cello/lute ostinato
+      // Driving lute ostinato
       const ostinato = [chord.root * 2, chord.fifth * 2, chord.root * 2, chord.octave * 2];
       ostinato.forEach((f, i) => {
-        this.playLuteNote(f, t0 + i * beatSec, beatSec * 1.1, 0.085, bus);
+        this.playLuteNote(f, t0 + i * beatSec, beatSec * 1.15, 0.095, bus);
       });
 
       // Noble medieval horn melody on alternating bars
       if (barIdx === 0 || barIdx === 2) {
         chord.melody.forEach((f, i) => {
-          if (f > 0) this.playHornNote(f * 0.5, t0 + i * beatSec, beatSec * 1.45, 0.068, bus);
+          if (f > 0) this.playHornNote(f * 0.5, t0 + i * beatSec, beatSec * 1.45, 0.082, bus);
         });
       }
       if (barIdx === 3) {
-        this.playBronzeBell(NOTE.D3, t0, barSec * 0.9, 0.045, bus);
+        this.playBronzeBell(NOTE.D3, t0, barSec * 0.88, 0.048, bus);
       }
     } else if (mood === 'winter') {
-      // Sparse icy wind shimmer across northern walls
-      this.playNoiseBurst(920, 1.4, barSec * 0.95, 0.018, t0, 'bandpass', bus);
-      // Sparse harp/lute plucks echoing across the great hall
-      this.playLuteNote(chord.root * 2, t0, beatSec * 2.4, 0.075, bus);
-      this.playLuteNote(chord.fifth * 2, t0 + beatSec * 1.5, beatSec * 2.2, 0.062, bus);
+      // Gentle sparse harp/lute plucks echoing across a quiet snowy hall (no harsh continuous hiss)
+      this.playLuteNote(chord.root * 2, t0, beatSec * 2.4, 0.09, bus);
+      this.playLuteNote(chord.fifth * 2, t0 + beatSec * 1.5, beatSec * 2.2, 0.075, bus);
       if (barIdx % 2 === 1) {
-        this.playLuteNote(chord.octave * 2, t0 + beatSec * 2.5, beatSec * 2.0, 0.055, bus);
+        this.playLuteNote(chord.octave * 2, t0 + beatSec * 2.5, beatSec * 2.0, 0.068, bus);
       }
-      // Mournful solo flute/horn call
+      // Subtle low northern wind sigh only once every 2 bars
+      if (barIdx % 2 === 0) {
+        this.playNoiseBurst(520, 0.85, barSec * 0.85, 0.016, t0, 'lowpass', bus);
+      }
       chord.melody.forEach((f, i) => {
         if (f > 0) {
-          this.playFluteNote(f, t0 + i * beatSec + 0.05, beatSec * 2.1, 0.055, bus);
+          this.playFluteNote(f, t0 + i * beatSec + 0.05, beatSec * 2.05, 0.065, bus);
         }
       });
     } else {
@@ -796,30 +908,26 @@ class MedievalAudioEngine {
       const arp = [chord.root * 2, chord.fifth * 2, chord.octave * 2, chord.third * 2, chord.fifth * 2, chord.root * 2];
       const step = barSec / 6;
       arp.forEach((f, i) => {
-        // Gentle rubato timing feel
         const jitter = i % 2 === 1 ? 0.012 : 0;
-        this.playLuteNote(f, t0 + i * step + jitter, step * 2.2, i === 0 ? 0.09 : 0.068, bus);
+        this.playLuteNote(f, t0 + i * step + jitter, step * 2.25, i === 0 ? 0.1 : 0.078, bus);
       });
 
-      // Soft wooden flute sings the melody on most phrases (rests occasionally to breathe!)
       const includeFlute = (this.musicPhraseIndex + barIdx) % 5 !== 4;
       if (includeFlute) {
         chord.melody.forEach((f, i) => {
           if (f > 0) {
-            this.playFluteNote(f, t0 + i * beatSec, beatSec * 1.35, mood === 'menu' ? 0.052 : 0.058, bus);
+            this.playFluteNote(f, t0 + i * beatSec, beatSec * 1.38, mood === 'menu' ? 0.06 : 0.066, bus);
           }
         });
       }
 
-      // Very gentle distant castle frame-drum on bar starts
       if (mood === 'peace' && barIdx % 2 === 0) {
-        this.playFrameDrum(t0, 0.068, 102, bus);
-        this.playFrameDrum(t0 + beatSec * 2.5, 0.045, 124, bus);
+        this.playFrameDrum(t0, 0.075, 102, bus);
+        this.playFrameDrum(t0 + beatSec * 2.5, 0.048, 122, bus);
       }
 
-      // Rare distant abbey bell chime ending a 4-bar phrase
       if (barIdx === 3 && this.musicPhraseIndex % 2 === 1) {
-        this.playBronzeBell(chord.octave * 2, t0 + beatSec * 2, 2.8, 0.032, bus);
+        this.playBronzeBell(chord.octave * 2, t0 + beatSec * 2, 2.8, 0.036, bus);
       }
     }
 
@@ -830,7 +938,7 @@ class MedievalAudioEngine {
     }
 
     this.musicNextBarTime = t0 + barSec;
-    const waitMs = Math.max(120, Math.round((this.musicNextBarTime - ctx.currentTime - 0.14) * 1000));
+    const waitMs = Math.max(140, Math.round((this.musicNextBarTime - ctx.currentTime - 0.16) * 1000));
     if (typeof window !== 'undefined') {
       this.musicTimer = window.setTimeout(() => {
         this.musicTimer = null;
@@ -853,39 +961,49 @@ class MedievalAudioEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.min(1850, startFreq * 4.5), startTime);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(240, endFreq * 2.0), startTime + dur);
-    filter.Q.value = 0.85;
+    filter.frequency.setValueAtTime(Math.min(1400, startFreq * 3.8), startTime);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(200, endFreq * 1.8), startTime + dur);
+    filter.Q.value = 0.6;
 
     const osc = ctx.createOscillator();
-    osc.type = 'triangle';
+    osc.type = 'sine';
     osc.frequency.setValueAtTime(startFreq, startTime);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, startTime + dur);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(55, endFreq), startTime + dur);
+
+    const oscBody = ctx.createOscillator();
+    oscBody.type = 'triangle';
+    oscBody.frequency.setValueAtTime(startFreq * 0.5, startTime);
+    oscBody.frequency.exponentialRampToValueAtTime(Math.max(45, endFreq * 0.5), startTime + dur);
+    const bodyG = ctx.createGain();
+    bodyG.gain.value = 0.35;
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, startTime);
-    gain.gain.linearRampToValueAtTime(level, startTime + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(level, startTime + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
     osc.connect(filter);
+    oscBody.connect(bodyG);
+    bodyG.connect(filter);
     filter.connect(gain);
     gain.connect(bus);
+
+    this.cleanupOnEnd(osc, [osc, oscBody, bodyG, filter, gain]);
     osc.start(startTime);
-    osc.stop(startTime + dur + 0.015);
+    oscBody.start(startTime);
+    osc.stop(startTime + dur + 0.025);
+    oscBody.stop(startTime + dur + 0.025);
   }
 
   /**
-   * Subtle, tactile, non-fatiguing medieval UI button sound.
-   * Uses an intimate low-reverb bus, round-robin D-Dorian tones, organic jitter,
-   * and automatic suppression when an explicit SFX just fired on the same click.
+   * Subtle, tactile, crystal-clean medieval UI button sound.
+   * Uses pure carved-wood sine/triangle tones + D-Dorian harp harmonics (zero scratchy noise bursts!).
    */
   public playUiClick(variant: UiClickVariant = 'button', isActiveToggle?: boolean) {
     if (this.muted || this.bgPaused) return;
     const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    // Skip if an explicit SFX (seal, gold, sword, horn, bell, parchment) already played for this click
     if (perfNow - this.lastSfxAt < 95) return;
-    // Gentle anti-spam cooldown so rapid double-taps never stack harshly
-    if (perfNow - this.lastUiClickAt < 42) return;
+    if (perfNow - this.lastUiClickAt < 45) return;
 
     const ctx = this.ensureContext();
     const out = this.uiGain || this.sfxGain;
@@ -893,49 +1011,44 @@ class MedievalAudioEngine {
 
     this.lastUiClickAt = perfNow;
     const now = ctx.currentTime;
-    const jitter = 0.975 + Math.random() * 0.05;
-    const volJitter = 0.94 + Math.random() * 0.12;
+    const jitter = 0.98 + Math.random() * 0.04;
+    const volJitter = 0.94 + Math.random() * 0.1;
     const step = this.uiStepIndex % UI_SCALE.length;
     this.uiStepIndex = (this.uiStepIndex + 1) % UI_SCALE.length;
 
     if (variant === 'close') {
-      // Soft settling leather-tome / wooden latch closing (lower descending pitch)
-      this.playWoodKnock(now, 182 * jitter, 94 * jitter, 0.058, 0.072 * volJitter, out);
-      this.playNoiseBurst(920 * jitter, 1.15, 0.045, 0.055 * volJitter, now, 'bandpass', out);
+      // Soft settling carved-wood latch closing
+      this.playWoodKnock(now, 190 * jitter, 98 * jitter, 0.068, 0.095 * volJitter, out);
       return;
     }
 
     if (variant === 'tab') {
-      // Silky vellum page flip + hushed muted lute pluck stepping through D Dorian
+      // Smooth wooden tap + quiet D-Dorian lute harmonic
       const note = UI_SCALE[step] * 2 * jitter;
-      this.playNoiseBurst(1650 * jitter, 1.45, 0.052, 0.058 * volJitter, now, 'bandpass', out);
-      this.playWoodKnock(now, 215 * jitter, 125 * jitter, 0.036, 0.042 * volJitter, out);
-      this.playLuteNote(note, now + 0.004, 0.18, 0.034 * volJitter, out);
+      this.playWoodKnock(now, 224 * jitter, 130 * jitter, 0.048, 0.062 * volJitter, out);
+      this.playLuteNote(note, now + 0.005, 0.2, 0.046 * volJitter, out);
       return;
     }
 
     if (variant === 'toggle') {
-      // Crisp quiet carved ivory/wood latch click (slightly warmer when OFF, lifted when ON)
-      const lifted = isActiveToggle === false ? 0.86 : 1.08;
-      this.playWoodKnock(now, 275 * lifted * jitter, 140 * lifted * jitter, 0.038, 0.068 * volJitter, out);
-      this.playNoiseBurst(1480 * lifted * jitter, 1.8, 0.024, 0.042 * volJitter, now, 'bandpass', out);
+      // Warm carved ivory/oak switch
+      const lifted = isActiveToggle === false ? 0.86 : 1.1;
+      this.playWoodKnock(now, 268 * lifted * jitter, 146 * lifted * jitter, 0.048, 0.088 * volJitter, out);
       return;
     }
 
     if (variant === 'confirm') {
-      // Dignified oak-table press + quiet warm damped lute fifth
+      // Dignified oak-table press + quiet warm lute fifth
       const root = (step % 2 === 0 ? NOTE.D4 : NOTE.A3) * jitter;
-      this.playWoodKnock(now, 198 * jitter, 96 * jitter, 0.06, 0.078 * volJitter, out);
-      this.playNoiseBurst(1180 * jitter, 1.3, 0.042, 0.048 * volJitter, now, 'bandpass', out);
-      this.playLuteNote(root, now + 0.006, 0.24, 0.042 * volJitter, out);
-      this.playLuteNote(root * 1.5, now + 0.028, 0.28, 0.03 * volJitter, out);
+      this.playWoodKnock(now, 205 * jitter, 102 * jitter, 0.068, 0.095 * volJitter, out);
+      this.playLuteNote(root, now + 0.008, 0.26, 0.056 * volJitter, out);
+      this.playLuteNote(root * 1.5, now + 0.032, 0.3, 0.04 * volJitter, out);
       return;
     }
 
-    // Default 'button': warm carved oakwood piece tap + subtle parchment whisper
+    // Default 'button': warm carved oakwood piece tap
     const pitchLift = 0.94 + (step % 3) * 0.055;
-    this.playWoodKnock(now, 232 * pitchLift * jitter, 118 * pitchLift * jitter, 0.046, 0.072 * volJitter, out);
-    this.playNoiseBurst(1380 * pitchLift * jitter, 1.35, 0.036, 0.05 * volJitter, now, 'bandpass', out);
+    this.playWoodKnock(now, 236 * pitchLift * jitter, 122 * pitchLift * jitter, 0.055, 0.092 * volJitter, out);
   }
 
   public playParchmentTap() {
@@ -946,10 +1059,10 @@ class MedievalAudioEngine {
     const now = ctx.currentTime;
     const step = this.uiStepIndex % UI_SCALE.length;
     this.uiStepIndex = (this.uiStepIndex + 1) % UI_SCALE.length;
-    const rand = (0.96 + Math.random() * 0.08) * (0.95 + (step % 3) * 0.04);
-    // Warm silky vellum rustle + smooth wooden desk tap (intimate, never fatiguing)
-    this.playNoiseBurst(1520 * rand, 1.35, 0.058, 0.095, now, 'bandpass', out);
-    this.playWoodKnock(now, 224 * rand, 112 * rand, 0.048, 0.076, out);
+    const rand = (0.97 + Math.random() * 0.06) * (0.95 + (step % 3) * 0.04);
+    // Clean, gentle wooden folio tap + subtle soft harp grace tone (no static hiss)
+    this.playWoodKnock(now, 224 * rand, 118 * rand, 0.058, 0.098, out);
+    this.playLuteNote(UI_SCALE[step] * 2 * rand, now + 0.008, 0.16, 0.032, out);
   }
 
   public playSealStamp() {
@@ -957,10 +1070,10 @@ class MedievalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    // Heavy signet ring stamping hot wax onto parchment over oak
-    this.playFrameDrum(now, 0.28, 92);
-    this.playNoiseBurst(680, 1.1, 0.09, 0.2, now);
-    this.playNoiseBurst(2100, 1.8, 0.045, 0.09, now + 0.025);
+    // Heavy signet ring stamping warm wax onto parchment over oak
+    this.playFrameDrum(now, 0.32, 92);
+    this.playWoodKnock(now + 0.015, 165, 76, 0.09, 0.14, this.sfxGain);
+    this.playBronzeBell(NOTE.D4, now + 0.02, 0.85, 0.028);
   }
 
   public playGoldChime() {
@@ -968,28 +1081,28 @@ class MedievalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    // Authentic scattered silver/gold coins clinking inside a leather pouch
-    this.playNoiseBurst(950, 0.9, 0.075, 0.08, now);
+    // Pure crystalline gold/silver coin chimes
     const hits = [
-      { t: 0, f: 2480 },
-      { t: 0.038, f: 3120 },
-      { t: 0.082, f: 2790 },
-      { t: 0.135, f: 3640 },
+      { t: 0, f: 1760 },
+      { t: 0.042, f: 2217 },
+      { t: 0.088, f: 1975 },
+      { t: 0.14, f: 2637 },
     ];
     for (const h of hits) {
-      const freq = h.f * (0.96 + Math.random() * 0.08);
-      for (const ratio of [1.0, 2.34]) {
+      const freq = h.f * (0.97 + Math.random() * 0.06);
+      for (const ratio of [1.0, 2.0]) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq * ratio, now + h.t);
-        gain.gain.setValueAtTime(0.001, now + h.t);
-        gain.gain.linearRampToValueAtTime(ratio === 1 ? 0.055 : 0.025, now + h.t + 0.004);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + h.t + (ratio === 1 ? 0.24 : 0.11));
+        gain.gain.setValueAtTime(0.0001, now + h.t);
+        gain.gain.linearRampToValueAtTime(ratio === 1 ? 0.065 : 0.022, now + h.t + 0.009);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + h.t + (ratio === 1 ? 0.28 : 0.14));
         osc.connect(gain);
         gain.connect(this.sfxGain);
+        this.cleanupOnEnd(osc, [osc, gain]);
         osc.start(now + h.t);
-        osc.stop(now + h.t + 0.26);
+        osc.stop(now + h.t + 0.32);
       }
     }
   }
@@ -999,12 +1112,12 @@ class MedievalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    this.duckMusic(1.5, 0.36);
+    this.duckMusic(1.5, 0.38);
     this.playFrameDrum(now, 0.28, 94);
-    this.playFrameDrum(now + 0.2, 0.16, 108);
-    this.playHornNote(NOTE.D3, now + 0.02, 0.55, 0.1);
-    this.playHornNote(NOTE.A3, now + 0.18, 0.55, 0.1);
-    this.playHornNote(NOTE.D4, now + 0.36, 0.95, 0.11);
+    this.playFrameDrum(now + 0.2, 0.17, 108);
+    this.playHornNote(NOTE.D3, now + 0.02, 0.58, 0.12);
+    this.playHornNote(NOTE.A3, now + 0.18, 0.58, 0.12);
+    this.playHornNote(NOTE.D4, now + 0.36, 0.98, 0.13);
   }
 
   public playSwordClash() {
@@ -1012,24 +1125,25 @@ class MedievalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    // Wood shield thud + bright steel-on-steel parry ring + metallic shimmer
-    this.playFrameDrum(now, 0.18, 128);
-    this.playNoiseBurst(3800, 3.0, 0.18, 0.28, now, 'bandpass');
-    this.playNoiseBurst(5600, 1.2, 0.06, 0.22, now, 'highpass');
-    const partials = [1180, 1795, 2510, 3340];
+    // Wood shield thud + smooth ringing steel harmonics (click-free attack from 0.0001)
+    this.playFrameDrum(now, 0.22, 122);
+    this.playNoiseBurst(2600, 1.8, 0.15, 0.12, now, 'bandpass');
+    const partials = [1120, 1680, 2320];
     for (const freq of partials) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
-      const f = freq * (0.95 + Math.random() * 0.1);
+      const f = freq * (0.96 + Math.random() * 0.08);
       osc.frequency.setValueAtTime(f, now);
       osc.frequency.exponentialRampToValueAtTime(f * 0.92, now + 0.24);
-      gain.gain.setValueAtTime(0.036, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.042, now + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
       osc.connect(gain);
       gain.connect(this.sfxGain);
+      this.cleanupOnEnd(osc, [osc, gain]);
       osc.start(now);
-      osc.stop(now + 0.3);
+      osc.stop(now + 0.32);
     }
   }
 
@@ -1038,11 +1152,10 @@ class MedievalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    // Rhythmic war-drum & marching host footsteps on packed earth
-    this.playFrameDrum(now, 0.22, 98);
-    this.playNoiseBurst(460, 0.9, 0.095, 0.14, now + 0.02);
-    this.playFrameDrum(now + 0.22, 0.16, 108);
-    this.playNoiseBurst(540, 0.9, 0.09, 0.12, now + 0.24);
+    this.playFrameDrum(now, 0.24, 98);
+    this.playNoiseBurst(420, 0.85, 0.09, 0.09, now + 0.02, 'lowpass');
+    this.playFrameDrum(now + 0.22, 0.18, 108);
+    this.playNoiseBurst(480, 0.85, 0.09, 0.08, now + 0.24, 'lowpass');
   }
 
   public playBellChime() {
@@ -1051,8 +1164,8 @@ class MedievalAudioEngine {
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
     this.duckMusic(2.0, 0.42);
-    this.playBronzeBell(NOTE.D4, now, 2.8, 0.095);
-    this.playBronzeBell(NOTE.A4, now + 0.28, 2.5, 0.068);
+    this.playBronzeBell(NOTE.D4, now, 2.8, 0.105);
+    this.playBronzeBell(NOTE.A4, now + 0.28, 2.5, 0.075);
   }
 
   public stopIntroSounds() {
@@ -1077,59 +1190,60 @@ class MedievalAudioEngine {
     if (chapterIdx === 0) {
       this.playFrameDrum(now, 0.34, 82);
       this.playFrameDrum(now + 0.24, 0.22, 96);
-      this.playHornNote(NOTE.D3, now + 0.08, 1.35, 0.11);
-      this.playStringPad([NOTE.D2, NOTE.A2], now, 2.0, 0.06);
+      this.playHornNote(NOTE.D3, now + 0.08, 1.35, 0.12);
+      this.playStringPad([NOTE.D2, NOTE.A2], now, 2.0, 0.07);
       return;
     }
 
     if (chapterIdx >= 4) {
-      this.playFrameDrum(now, 0.36, 78);
-      this.playHornNote(NOTE.D3, now, 1.6, 0.11);
-      this.playHornNote(NOTE.A3, now + 0.14, 1.45, 0.1);
-      this.playHornNote(NOTE.D4, now + 0.3, 1.5, 0.11);
+      this.playFrameDrum(now, 0.34, 78);
+      this.playHornNote(NOTE.D3, now, 1.6, 0.12);
+      this.playHornNote(NOTE.A3, now + 0.14, 1.45, 0.11);
+      this.playHornNote(NOTE.D4, now + 0.3, 1.5, 0.12);
       this.scheduleIntroTimer(() => this.playBronzeBell(NOTE.D4, ctx.currentTime, 3.2, 0.11), 220);
       return;
     }
 
-    this.playNoiseBurst(1100, 1.0, 0.26, 0.12, now);
+    this.playNoiseBurst(820, 0.9, 0.24, 0.07, now, 'lowpass');
     this.playFrameDrum(now, 0.28, 92);
     this.playFrameDrum(now + 0.22, 0.2, 108);
     const rootFreq = chapterIdx === 1 ? NOTE.E3 : chapterIdx === 2 ? NOTE.G3 : NOTE.A3;
-    this.playHornNote(rootFreq, now + 0.05, 0.85, 0.09);
-    this.playHornNote(rootFreq * 1.5, now + 0.2, 0.9, 0.085);
+    this.playHornNote(rootFreq, now + 0.05, 0.85, 0.105);
+    this.playHornNote(rootFreq * 1.5, now + 0.2, 0.9, 0.095);
   }
 
   public playIntroExpansionPulse() {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    this.playNoiseBurst(620, 0.85, 0.36, 0.1, now);
-    this.playFrameDrum(now + 0.04, 0.15, 96);
+    this.playNoiseBurst(520, 0.8, 0.32, 0.06, now, 'lowpass');
+    this.playFrameDrum(now + 0.04, 0.16, 96);
   }
 
   public playIntroBattleClash(intensity = 1) {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    const scale = Math.max(0.55, Math.min(1.25, intensity));
-    this.playFrameDrum(now, 0.22 * scale, 102);
-    this.playNoiseBurst(3400, 2.8, 0.2, 0.22 * scale, now);
-    this.playNoiseBurst(5200, 1.3, 0.06, 0.16 * scale, now, 'highpass');
-    [1040, 1610, 2290].forEach((freq) => {
+    const scale = Math.max(0.55, Math.min(1.2, intensity));
+    this.playFrameDrum(now, 0.24 * scale, 102);
+    this.playNoiseBurst(2400, 1.7, 0.16, 0.1 * scale, now, 'bandpass');
+    [1040, 1560, 2120].forEach((freq) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now);
       osc.frequency.exponentialRampToValueAtTime(freq * 0.9, now + 0.22);
-      gain.gain.setValueAtTime(0.032 * scale, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.036 * scale, now + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
       osc.connect(gain);
       gain.connect(this.sfxGain!);
+      this.cleanupOnEnd(osc, [osc, gain]);
       osc.start(now);
-      osc.stop(now + 0.27);
+      osc.stop(now + 0.3);
     });
     this.scheduleIntroTimer(() => {
-      this.playNoiseBurst(2800, 2.4, 0.12, 0.12 * scale);
+      this.playNoiseBurst(2100, 1.6, 0.12, 0.065 * scale, undefined, 'bandpass');
     }, 125);
   }
 
@@ -1140,7 +1254,7 @@ class MedievalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    this.duckMusic(2.2, 0.28);
+    this.duckMusic(2.2, 0.3);
 
     if (illustration === 'battle' || illustration === 'tourney') {
       this.playHornFanfare();
@@ -1150,9 +1264,9 @@ class MedievalAudioEngine {
 
     if (illustration === 'birth' || illustration === 'coronation') {
       this.playBellChime();
-      this.playLuteNote(NOTE.D4, now + 0.08, 1.8, 0.11);
-      this.playLuteNote(NOTE.Fs4, now + 0.18, 1.7, 0.11);
-      this.playLuteNote(NOTE.A4, now + 0.28, 2.0, 0.12);
+      this.playLuteNote(NOTE.D4, now + 0.08, 1.8, 0.12);
+      this.playLuteNote(NOTE.Fs4, now + 0.18, 1.7, 0.12);
+      this.playLuteNote(NOTE.A4, now + 0.28, 2.0, 0.13);
       if (illustration === 'coronation') {
         this.scheduleStingerTimer(() => this.playHornFanfare(), 280);
       }
@@ -1160,112 +1274,100 @@ class MedievalAudioEngine {
     }
 
     if (illustration === 'plague') {
-      // Deep solemn funeral abbey bell + sorrowful minor string sigh
       this.playBronzeBell(NOTE.C3, now, 3.4, 0.115);
-      this.playStringPad([NOTE.C3, NOTE.Eb3, NOTE.G3], now + 0.15, 2.4, 0.075);
-      this.playNoiseBurst(480, 0.9, 0.95, 0.11, now);
+      this.playStringPad([NOTE.C3, NOTE.Eb3, NOTE.G3], now + 0.15, 2.4, 0.08);
+      this.playNoiseBurst(420, 0.85, 0.9, 0.05, now, 'lowpass');
       return;
     }
 
     if (illustration === 'crusade') {
-      // Grand brass crusade call + solemn bronze cathedral bell
       this.playFrameDrum(now, 0.3, 84);
-      this.playHornNote(NOTE.A2, now, 0.85, 0.1);
-      this.playHornNote(NOTE.E3, now + 0.15, 0.95, 0.105);
-      this.playHornNote(NOTE.A3, now + 0.32, 1.25, 0.115);
-      this.scheduleStingerTimer(() => this.playBronzeBell(NOTE.A3, ctx.currentTime, 3.0, 0.1), 320);
+      this.playHornNote(NOTE.A2, now, 0.85, 0.115);
+      this.playHornNote(NOTE.E3, now + 0.15, 0.95, 0.12);
+      this.playHornNote(NOTE.A3, now + 0.32, 1.25, 0.125);
+      this.scheduleStingerTimer(() => this.playBronzeBell(NOTE.A3, ctx.currentTime, 3.0, 0.105), 320);
       return;
     }
 
     if (illustration === 'trade') {
       this.playGoldChime();
-      this.scheduleStingerTimer(() => this.playLuteNote(NOTE.D4, ctx.currentTime, 1.1, 0.1), 130);
-      this.scheduleStingerTimer(() => this.playLuteNote(NOTE.A4, ctx.currentTime, 1.4, 0.1), 230);
+      this.scheduleStingerTimer(() => this.playLuteNote(NOTE.D4, ctx.currentTime, 1.1, 0.11), 130);
+      this.scheduleStingerTimer(() => this.playLuteNote(NOTE.A4, ctx.currentTime, 1.4, 0.11), 230);
       return;
     }
 
     if (illustration === 'omen') {
-      // Ethereal vaulted cathedral harmonic chord
-      this.playStringPad([NOTE.E3, NOTE.B3, NOTE.E4], now, 2.6, 0.07);
-      this.playBronzeBell(NOTE.B4, now + 0.1, 3.0, 0.065);
-      this.playFluteNote(NOTE.E5, now + 0.28, 1.8, 0.055);
+      this.playStringPad([NOTE.E3, NOTE.B3, NOTE.E4], now, 2.6, 0.075);
+      this.playBronzeBell(NOTE.B4, now + 0.1, 3.0, 0.07);
+      this.playFluteNote(NOTE.E5, now + 0.28, 1.8, 0.062);
       return;
     }
 
     if (illustration === 'intrigue') {
-      // Dark whispered tritone string tension + dagger glint
-      this.playNoiseBurst(1350, 2.0, 0.45, 0.11, now);
-      this.playStringPad([NOTE.D3, NOTE.Eb3, NOTE.Gs3], now, 2.0, 0.072);
-      this.playLuteNote(NOTE.D3, now + 0.12, 1.5, 0.095);
-      this.playLuteNote(NOTE.Gs3, now + 0.32, 1.6, 0.085);
+      this.playStringPad([NOTE.D3, NOTE.Eb3, NOTE.Gs3], now, 2.0, 0.08);
+      this.playLuteNote(NOTE.D3, now + 0.12, 1.5, 0.1);
+      this.playLuteNote(NOTE.Gs3, now + 0.32, 1.6, 0.095);
       return;
     }
 
     if (illustration === 'feast') {
-      // Warm jovial tavern lute & recorder flourish
       const notes = [NOTE.D4, NOTE.Fs4, NOTE.A4, NOTE.D5];
-      notes.forEach((f, i) => this.playLuteNote(f, now + i * 0.09, 1.1, 0.12));
-      this.playFluteNote(NOTE.A4, now + 0.14, 0.65, 0.075);
-      this.playFluteNote(NOTE.D5, now + 0.36, 0.9, 0.08);
+      notes.forEach((f, i) => this.playLuteNote(f, now + i * 0.09, 1.1, 0.125));
+      this.playFluteNote(NOTE.A4, now + 0.14, 0.65, 0.08);
+      this.playFluteNote(NOTE.D5, now + 0.36, 0.9, 0.085);
       return;
     }
 
     if (illustration === 'hunt') {
-      // Resonant forest hunting horn call
-      this.playHornNote(NOTE.D4, now, 0.45, 0.095);
-      this.playHornNote(NOTE.A4, now + 0.18, 0.72, 0.1);
-      this.playHornNote(NOTE.D4, now + 0.44, 0.85, 0.09);
+      this.playHornNote(NOTE.D4, now, 0.45, 0.11);
+      this.playHornNote(NOTE.A4, now + 0.18, 0.72, 0.115);
+      this.playHornNote(NOTE.D4, now + 0.44, 0.85, 0.105);
       return;
     }
 
     if (illustration === 'dragon_fire') {
-      // Deep ancient brass roar & billowing flame noise
       this.playFrameDrum(now, 0.34, 72);
-      this.playNoiseBurst(760, 0.65, 1.15, 0.24, now + 0.04, 'lowpass');
-      this.playHornNote(NOTE.A1 * 2, now, 1.4, 0.11);
-      this.playStringPad([NOTE.D2, NOTE.Eb3 * 0.5, NOTE.A2], now + 0.06, 2.2, 0.085);
+      this.playNoiseBurst(560, 0.65, 1.1, 0.13, now + 0.04, 'lowpass');
+      this.playHornNote(NOTE.A1 * 2, now, 1.4, 0.12);
+      this.playStringPad([NOTE.D2, NOTE.Eb3 * 0.5, NOTE.A2], now + 0.06, 2.2, 0.09);
       return;
     }
 
     if (illustration === 'winter_wall') {
-      // Howling frost wind & stark lonely horn beyond the Wall
-      this.playNoiseBurst(1350, 1.6, 1.6, 0.13, now);
-      this.playHornNote(NOTE.D3, now + 0.12, 1.75, 0.085);
-      this.playFluteNote(NOTE.A4, now + 0.35, 1.5, 0.055);
+      this.playNoiseBurst(680, 0.9, 1.4, 0.055, now, 'lowpass');
+      this.playHornNote(NOTE.D3, now + 0.12, 1.75, 0.098);
+      this.playFluteNote(NOTE.A4, now + 0.35, 1.5, 0.062);
       return;
     }
 
     if (illustration === 'dungeon_trial') {
-      // Heavy iron cell door thud + tolling prison bell
       this.playFrameDrum(now, 0.32, 76);
-      this.playBronzeBell(NOTE.D3, now + 0.06, 2.8, 0.1);
-      this.playStringPad([NOTE.D3, NOTE.F3], now + 0.18, 1.9, 0.065);
+      this.playBronzeBell(NOTE.D3, now + 0.06, 2.8, 0.105);
+      this.playStringPad([NOTE.D3, NOTE.F3], now + 0.18, 1.9, 0.072);
       return;
     }
 
     if (illustration === 'storm_fleet') {
-      // Rolling sea thunder & crashing surf
-      this.playNoiseBurst(340, 0.6, 1.35, 0.24, now, 'lowpass');
+      this.playNoiseBurst(340, 0.6, 1.25, 0.13, now, 'lowpass');
       this.playFrameDrum(now + 0.06, 0.3, 68);
-      this.playNoiseBurst(1900, 1.1, 0.85, 0.14, now + 0.18);
+      this.playNoiseBurst(920, 0.8, 0.8, 0.065, now + 0.18, 'lowpass');
       return;
     }
 
     if (illustration === 'war_council') {
-      // Low martial drum cadence & stern brass fifth
       this.playFrameDrum(now, 0.26, 92);
       this.playFrameDrum(now + 0.22, 0.2, 102);
-      this.playHornNote(NOTE.D3, now + 0.08, 0.8, 0.085);
-      this.playHornNote(NOTE.A3, now + 0.22, 0.95, 0.09);
+      this.playHornNote(NOTE.D3, now + 0.08, 0.8, 0.098);
+      this.playHornNote(NOTE.A3, now + 0.22, 0.95, 0.105);
       return;
     }
 
     // Default royal court / Iron Throne chord (lute arpeggio + warm strings)
     const root = illustration === 'iron_throne' ? NOTE.D3 : NOTE.G3;
-    this.playStringPad([root, root * 1.5], now, 1.9, 0.06);
-    this.playLuteNote(root * 2, now, 1.2, 0.1);
-    this.playLuteNote(root * 3, now + 0.12, 1.4, 0.1);
-    this.playLuteNote(root * 4, now + 0.26, 1.6, 0.11);
+    this.playStringPad([root, root * 1.5], now, 1.9, 0.068);
+    this.playLuteNote(root * 2, now, 1.2, 0.11);
+    this.playLuteNote(root * 3, now + 0.12, 1.4, 0.11);
+    this.playLuteNote(root * 4, now + 0.26, 1.6, 0.115);
   }
 }
 

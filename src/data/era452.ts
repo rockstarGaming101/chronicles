@@ -44,7 +44,7 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
     dyn_karen: makeDynasty('dyn_karen', 'House of Karen & Mihran', 'Seven Great Houses of Eran', '#9E6E24', { pattern: 'per-pale', primaryColor: '#875B1B', secondaryColor: '#7A2018', charge: 'sun', chargeColor: '#DFBE6F' }, 320, 135),
     dyn_anicia: makeDynasty('dyn_anicia', 'Gens Anicia & Aetii', 'Senate and People of Rome', '#9A3B2E', { pattern: 'per-fess', primaryColor: '#852F23', secondaryColor: '#DFBE6F', charge: 'tower', chargeColor: '#FBF4E2' }, 410, 155),
     dyn_eastern_senate: makeDynasty('dyn_eastern_senate', 'Constantinopolitan Senatorials', 'Wisdom of the Bosporus', '#823460', { pattern: 'chevron', primaryColor: '#6B284E', secondaryColor: '#DFBE6F', charge: 'crown', chargeColor: '#FBF4E2' }, 350, 135),
-    dyn_alexandria: makeDynasty('dyn_alexandria', 'Apostolic See of Alexandria', 'Pillar of Saint Mark', '#A8327D', { pattern: 'solid', primaryColor: '#8A2865', secondaryColor: '#DFBE6F', charge: 'crown', chargeColor: '#FBF4E2' }, 460, 185, [{ branch: 'erudition', tier: 1 }]),
+    dyn_alexandria: makeDynasty('dyn_alexandria', 'Praefecti Augustales of Egypt', 'Granary of the Empire', '#A8327D', { pattern: 'solid', primaryColor: '#8A2865', secondaryColor: '#DFBE6F', charge: 'tower', chargeColor: '#FBF4E2' }, 460, 185, [{ branch: 'erudition', tier: 1 }]),
     dyn_veneti: makeDynasty('dyn_veneti', 'Antes & Slavonic Kindreds', 'Lords of the Dnieper & Amber Way', '#596E52', { pattern: 'solid', primaryColor: '#485C42', secondaryColor: '#D6C7A3', charge: 'stag', chargeColor: '#DFBE6F' }, 215, 100),
     dyn_britons: makeDynasty('dyn_britons', 'Pendragon & Romano-Britons', 'Defenders of the Isle of Britain', '#8E3D2E', { pattern: 'quartered', primaryColor: '#8E2920', secondaryColor: '#DFBE6F', charge: 'lions', chargeColor: '#DFBE6F' }, 290, 130),
   };
@@ -133,55 +133,64 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
       appearance: { skinTone: '#E8C29B', hairColor: '#3A281C', hairStyle: 'short', beardStyle: 'trimmed', outfitColor: '#7E3561', accentTrim: '#DFBE6F' },
     }),
 
-    // ================= 2. ORIENTAL ORTHODOX SEES (EGYPT, SYRIA, ARMENIA) =================
+    // ================= 2. DIOCESE OF EGYPT & ORIENS (SECULAR ROMAN GOVERNORS, 452 AD) =================
+    char_florus_452: makeChar({
+      id: 'char_florus_452', firstName: 'Florus', titlePrefix: 'Augustalis', dynastyId: 'dyn_alexandria',
+      gender: 'male', age: 47, health: 84, rank: 'King', primaryTitle: 'Diocese of Egypt & Oriens',
+      liegeId: 'char_marcian_452', capitalCountyId: 'alexandria', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox',
+      traits: ['diligent', 'just', 'calm', 'midas_touched'],
+      baseStats: { diplomacy: 14, martial: 12, stewardship: 17, intrigue: 12, learning: 14, prowess: 10 },
+      gold: 460, prestige: 410, piety: 320, dread: 20,
+      opinionOverrides: { char_marcian_452: 12 }, claims: ['jerusalem', 'antioch'],
+      lifestyleFocus: 'stewardship', unlockedPerks: ['golden_obligations'],
+      appearance: { skinTone: '#D6A87E', hairColor: '#4A382B', hairStyle: 'short', beardStyle: 'trimmed', outfitColor: '#8A2865', accentTrim: '#DFBE6F' },
+    }),
     char_dioscorus_452: makeChar({
-      id: 'char_dioscorus_452', firstName: 'Dioscorus I', titlePrefix: 'Patriarch', dynastyId: 'dyn_alexandria',
-      gender: 'male', age: 58, health: 80, rank: 'King', primaryTitle: 'Apostolic See & Diocese of Egypt',
-      liegeId: null, capitalCountyId: 'alexandria', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox',
+      id: 'char_dioscorus_452', firstName: 'Dioscorus I', titlePrefix: 'Exiled Patriarch', dynastyId: 'dyn_alexandria',
+      gender: 'male', age: 58, health: 74, rank: 'Baron', primaryTitle: 'Exiled Bishop of Alexandria (Gangra)',
+      liegeId: 'char_marcian_452', capitalCountyId: 'alexandria', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox',
       traits: ['zealous', 'brave', 'just', 'mastermind_theologian'],
-      baseStats: { diplomacy: 14, martial: 9, stewardship: 15, intrigue: 11, learning: 19, prowess: 7 },
-      gold: 460, prestige: 410, piety: 540, dread: 18,
-      rivalIds: ['char_marcian_452', 'char_pulcheria_452'], claims: ['jerusalem', 'antioch'],
-      lifestyleFocus: 'learning', unlockedPerks: ['clerical_patron'],
-      appearance: { skinTone: '#D6A87E', hairColor: '#8C8478', hairStyle: 'short', beardStyle: 'full', outfitColor: '#8A2865', accentTrim: '#DFBE6F' },
+      baseStats: { diplomacy: 13, martial: 5, stewardship: 11, intrigue: 10, learning: 19, prowess: 4 },
+      piety: 540, rivalIds: ['char_marcian_452', 'char_pulcheria_452'],
+      appearance: { skinTone: '#D6A87E', hairColor: '#8C8478', hairStyle: 'tonsure', beardStyle: 'full', outfitColor: '#5B2B4B', accentTrim: '#DFBE6F' },
     }),
-    char_timothy_ailuros_452: makeChar({
-      id: 'char_timothy_ailuros_452', firstName: 'Timothy Aelurus', titlePrefix: 'Archbishop', dynastyId: 'dyn_alexandria',
-      gender: 'male', age: 36, rank: 'Duke', primaryTitle: 'Memphis, Thebes & Cyrenaica',
-      liegeId: 'char_dioscorus_452', capitalCountyId: 'cairo', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox',
-      traits: ['zealous', 'diligent', 'mastermind_theologian'],
-      baseStats: { diplomacy: 12, martial: 8, stewardship: 13, intrigue: 11, learning: 16, prowess: 7 },
-      opinionOverrides: { char_dioscorus_452: 55 },
-      appearance: { skinTone: '#D4A579', hairColor: '#2B1F17', hairStyle: 'short', beardStyle: 'full', outfitColor: '#A8327D', accentTrim: '#DFBE6F' },
+    char_theagenes_452: makeChar({
+      id: 'char_theagenes_452', firstName: 'Flavius Theagenes', titlePrefix: 'Comes', dynastyId: 'dyn_alexandria',
+      gender: 'male', age: 40, rank: 'Duke', primaryTitle: 'Duchy of Thebaid & Cyrenaica',
+      liegeId: 'char_florus_452', capitalCountyId: 'cairo', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox',
+      traits: ['diligent', 'brave', 'calm'],
+      baseStats: { diplomacy: 11, martial: 14, stewardship: 13, intrigue: 10, learning: 11, prowess: 13 },
+      opinionOverrides: { char_florus_452: 45 },
+      appearance: { skinTone: '#D4A579', hairColor: '#2B1F17', hairStyle: 'short', beardStyle: 'trimmed', outfitColor: '#A8327D', accentTrim: '#DFBE6F' },
     }),
-    char_juvenal_jerusalem_452: makeChar({
-      id: 'char_juvenal_jerusalem_452', firstName: 'Theodosius of Palestine', titlePrefix: 'Patriarch', dynastyId: 'dyn_alexandria',
-      gender: 'male', age: 42, rank: 'Duke', primaryTitle: 'Antioch, Damascus & Palestine',
-      liegeId: 'char_dioscorus_452', capitalCountyId: 'antioch', culture: 'Syriac-Greek', faith: 'Oriental Orthodox',
-      traits: ['zealous', 'calm'],
-      baseStats: { diplomacy: 12, martial: 10, stewardship: 12, intrigue: 10, learning: 15, prowess: 9 },
-      opinionOverrides: { char_dioscorus_452: 40 },
-      appearance: { skinTone: '#DEC09A', hairColor: '#3B281B', hairStyle: 'short', beardStyle: 'full', outfitColor: '#8A2865', accentTrim: '#DFBE6F' },
+    char_ardabur_452: makeChar({
+      id: 'char_ardabur_452', firstName: 'Flavius Ardabur', titlePrefix: 'Magister Militum', dynastyId: 'dyn_balti',
+      gender: 'male', age: 36, rank: 'Duke', primaryTitle: 'Diocese of Oriens (Antioch & Syria)',
+      liegeId: 'char_florus_452', capitalCountyId: 'antioch', culture: 'Syriac-Greek', faith: 'Oriental Orthodox',
+      traits: ['ambitious', 'brave', 'brilliant_strategist'],
+      baseStats: { diplomacy: 12, martial: 16, stewardship: 12, intrigue: 13, learning: 10, prowess: 15 },
+      opinionOverrides: { char_florus_452: 32 },
+      appearance: { skinTone: '#DEC09A', hairColor: '#3B281B', hairStyle: 'short', beardStyle: 'trimmed', outfitColor: '#8A2865', accentTrim: '#DFBE6F' },
     }),
     char_jafnah_452: makeChar({
       id: 'char_jafnah_452', firstName: 'Al-Harith ibn Amr', titlePrefix: 'Phylarch', dynastyId: 'dyn_ghassan',
       gender: 'male', age: 34, rank: 'Duke', primaryTitle: 'Ghassanid Oultrejourdain Confederacy',
-      liegeId: 'char_dioscorus_452', capitalCountyId: 'petra_arabia', culture: 'Arab', faith: 'Oriental Orthodox',
+      liegeId: 'char_florus_452', capitalCountyId: 'petra_arabia', culture: 'Arab', faith: 'Oriental Orthodox',
       traits: ['brave', 'honest', 'holy_warrior'],
       baseStats: { diplomacy: 12, martial: 15, stewardship: 10, intrigue: 8, learning: 10, prowess: 15 },
-      rivalIds: ['char_al_mundhir_452'], opinionOverrides: { char_dioscorus_452: 25 }, claims: ['al_hirah'],
+      rivalIds: ['char_al_mundhir_452'], opinionOverrides: { char_florus_452: 25 }, claims: ['al_hirah'],
       appearance: { skinTone: '#CCA074', hairColor: '#1E1612', hairStyle: 'short', beardStyle: 'trimmed', outfitColor: '#33665B', accentTrim: '#DFBE6F' },
     }),
     char_vardan_452: makeChar({
-      id: 'char_vardan_452', firstName: 'Vardan Mamikonian', titlePrefix: 'Sparapet', dynastyId: 'dyn_mamikonian',
-      gender: 'male', age: 64, health: 78, rank: 'Duke', primaryTitle: 'Armenian Apostolic League (Dvin)',
+      id: 'char_vardan_452', firstName: 'Hmayeak Mamikonian', titlePrefix: 'Sparapet', dynastyId: 'dyn_mamikonian',
+      gender: 'male', age: 34, health: 86, rank: 'Duke', primaryTitle: 'Armenian Marzbanate Resistance (Dvin)',
       liegeId: null, capitalCountyId: 'armenia', culture: 'Armenian', faith: 'Oriental Orthodox',
       traits: ['brave', 'zealous', 'holy_warrior', 'brilliant_strategist'],
-      baseStats: { diplomacy: 13, martial: 18, stewardship: 11, intrigue: 10, learning: 13, prowess: 18 },
-      gold: 260, prestige: 390, piety: 310,
+      baseStats: { diplomacy: 12, martial: 17, stewardship: 11, intrigue: 10, learning: 12, prowess: 17 },
+      gold: 260, prestige: 360, piety: 290,
       rivalIds: ['char_yazdegerd_452'], claims: ['azerbaijan'],
       lifestyleFocus: 'martial', unlockedPerks: ['bellicose_levies'],
-      appearance: { skinTone: '#E3B98F', hairColor: '#8C8478', hairStyle: 'short', beardStyle: 'full', outfitColor: '#8E2920', accentTrim: '#DFBE6F' },
+      appearance: { skinTone: '#E3B98F', hairColor: '#3A2618', hairStyle: 'short', beardStyle: 'full', outfitColor: '#8E2920', accentTrim: '#DFBE6F' },
     }),
 
     // ================= 3. WESTERN ROMAN EMPIRE (VALENTINIAN III & FLAVIUS AETIUS) =================
@@ -224,12 +233,21 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
       lifestyleFocus: 'martial', unlockedPerks: ['bellicose_levies', 'sapper_corps'],
       appearance: { skinTone: '#E8C29B', hairColor: '#999084', hairStyle: 'short', beardStyle: 'trimmed', outfitColor: '#7A251D', accentTrim: '#DFBE6F' },
     }),
+    char_petronius_maximus_452: makeChar({
+      id: 'char_petronius_maximus_452', firstName: 'Petronius Maximus', titlePrefix: 'Patricius', dynastyId: 'dyn_anicia',
+      gender: 'male', age: 56, health: 82, rank: 'Duke', primaryTitle: 'Prefecture of Roma & Tuscia',
+      liegeId: 'char_valentinian_452', capitalCountyId: 'roma', culture: 'Roman', faith: 'Chalcedonian Christianity',
+      traits: ['ambitious', 'deceitful', 'greedy', 'midas_touched'],
+      baseStats: { diplomacy: 14, martial: 9, stewardship: 16, intrigue: 16, learning: 13, prowess: 9 },
+      gold: 420, prestige: 380, piety: 140, opinionOverrides: { char_valentinian_452: -10 },
+      appearance: { skinTone: '#ECC7A1', hairColor: '#8C8478', hairStyle: 'short', beardStyle: 'none', outfitColor: '#9A3B2E', accentTrim: '#DFBE6F' },
+    }),
     char_pope_leo_452: makeChar({
       id: 'char_pope_leo_452', firstName: 'Pope Leo I (the Great)', titlePrefix: 'Pontiff', dynastyId: 'dyn_anicia',
-      gender: 'male', age: 52, rank: 'Duke', primaryTitle: 'Apostolic See of Roma',
+      gender: 'male', age: 52, rank: 'Baron', primaryTitle: 'Bishop of Rome',
       liegeId: 'char_valentinian_452', capitalCountyId: 'roma', culture: 'Roman', faith: 'Chalcedonian Christianity',
       traits: ['brave', 'just', 'zealous', 'mastermind_theologian'],
-      baseStats: { diplomacy: 17, martial: 6, stewardship: 14, intrigue: 11, learning: 19, prowess: 5 },
+      baseStats: { diplomacy: 17, martial: 4, stewardship: 12, intrigue: 11, learning: 19, prowess: 4 },
       piety: 580, opinionOverrides: { char_valentinian_452: 35 },
       appearance: { skinTone: '#ECC7A1', hairColor: '#999084', hairStyle: 'tonsure', beardStyle: 'none', outfitColor: '#F3E7CC', accentTrim: '#DFBE6F' },
     }),
@@ -613,8 +631,8 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
     venice: { name: 'Aquileia (Venetia)', holderId: 'char_aetius_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 21 },
     romagna: { name: 'Ravenna (Imperial Capital)', holderId: 'char_valentinian_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 28, control: 96, buildings: [{ type: 'castle_keep', level: 3 }, { type: 'guildhall', level: 2 }] },
     tuscany: { name: 'Florentia (Tuscia)', holderId: 'char_aetius_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 22 },
-    roma: { name: 'Roma (Apostolic City)', holderId: 'char_pope_leo_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 28, buildings: [{ type: 'monastery', level: 3 }, { type: 'granary', level: 2 }] },
-    spoleto: { name: 'Spoletium', holderId: 'char_pope_leo_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 20 },
+    roma: { name: 'Roma (Eternal City)', holderId: 'char_petronius_maximus_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 28, buildings: [{ type: 'monastery', level: 3 }, { type: 'granary', level: 2 }] },
+    spoleto: { name: 'Spoletium', holderId: 'char_petronius_maximus_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 20 },
     naples: { name: 'Neapolis (Campania)', holderId: 'char_ricimer_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 22 },
     apulia: { name: 'Barium (Apulia)', holderId: 'char_ricimer_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 20 },
     sicilia: { name: 'Syracusae (Sicilia)', holderId: 'char_ricimer_452', culture: 'Roman', faith: 'Chalcedonian Christianity', development: 21 },
@@ -658,17 +676,17 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
     algiers: { name: 'Caesarea (Vandals)', holderId: 'char_huneric_452', culture: 'Vandalic', faith: 'Arian Christianity', development: 18 },
     tunis: { name: 'Carthago (Vandal Capital)', holderId: 'char_gaiseric_452', culture: 'Vandalic', faith: 'Arian Christianity', development: 26, control: 96, buildings: [{ type: 'castle_keep', level: 2 }, { type: 'granary', level: 3 }, { type: 'guildhall', level: 2 }] },
     tripolitania: { name: 'Leptis Magna', holderId: 'char_gaiseric_452', culture: 'Romano-African', faith: 'Arian Christianity', development: 16 },
-    cyrenaica: { name: 'Cyrene (Libya)', holderId: 'char_timothy_ailuros_452', culture: 'Greek', faith: 'Oriental Orthodox', development: 15 },
+    cyrenaica: { name: 'Cyrene (Libya)', holderId: 'char_theagenes_452', culture: 'Greek', faith: 'Oriental Orthodox', development: 15 },
 
-    alexandria: { name: 'Alexandria (Coptic See)', holderId: 'char_dioscorus_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 31, buildings: [{ type: 'monastery', level: 3 }, { type: 'granary', level: 3 }, { type: 'guildhall', level: 2 }] },
-    damietta: { name: 'Pelusium & Damietta', holderId: 'char_dioscorus_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 23 },
-    cairo: { name: 'Memphis (Egypt)', holderId: 'char_timothy_ailuros_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 27 },
-    thebes_aswan: { name: 'Asyut & Upper Thebes', holderId: 'char_timothy_ailuros_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 21 },
-    jerusalem: { name: 'Hierosolyma (Palaestina)', holderId: 'char_juvenal_jerusalem_452', culture: 'Aramaic-Greek', faith: 'Oriental Orthodox', development: 22 },
-    damascus: { name: 'Damascus (Phoenice)', holderId: 'char_juvenal_jerusalem_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 23 },
-    antioch: { name: 'Antiochia (Syriac See)', holderId: 'char_juvenal_jerusalem_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 26 },
-    aleppo: { name: 'Beroea (Syria)', holderId: 'char_juvenal_jerusalem_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 21 },
-    edessa: { name: 'Edessa (Osrhoene)', holderId: 'char_juvenal_jerusalem_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 20 },
+    alexandria: { name: 'Alexandria (Augustal Capital)', holderId: 'char_florus_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 31, buildings: [{ type: 'monastery', level: 3 }, { type: 'granary', level: 3 }, { type: 'guildhall', level: 2 }] },
+    damietta: { name: 'Pelusium & Damietta', holderId: 'char_florus_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 23 },
+    cairo: { name: 'Memphis (Egypt)', holderId: 'char_theagenes_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 27 },
+    thebes_aswan: { name: 'Asyut & Upper Thebes', holderId: 'char_theagenes_452', culture: 'Egyptian-Greek', faith: 'Oriental Orthodox', development: 21 },
+    jerusalem: { name: 'Hierosolyma (Palaestina)', holderId: 'char_ardabur_452', culture: 'Aramaic-Greek', faith: 'Oriental Orthodox', development: 22 },
+    damascus: { name: 'Damascus (Phoenice)', holderId: 'char_ardabur_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 23 },
+    antioch: { name: 'Antiochia (Oriens Capital)', holderId: 'char_ardabur_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 26 },
+    aleppo: { name: 'Beroea (Syria)', holderId: 'char_ardabur_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 21 },
+    edessa: { name: 'Edessa (Osrhoene)', holderId: 'char_ardabur_452', culture: 'Syriac-Greek', faith: 'Oriental Orthodox', development: 20 },
     petra_arabia: { name: 'Petra (Ghassanids)', holderId: 'char_jafnah_452', culture: 'Arab', faith: 'Oriental Orthodox', development: 13 },
 
     nicaea: { name: 'Chalcedon & Nicomedia', holderId: 'char_anthemius_452', culture: 'Greek', faith: 'Chalcedonian Christianity', development: 25 },
@@ -869,13 +887,13 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
           spymaster: { seat: 'spymaster', councilorId: 'char_dengizich_452', taskId: 'find_secrets', progress: 20 },
           chaplain: { seat: 'chaplain', councilorId: 'char_ardaric_gepid_452', taskId: 'religious_relations', progress: 0 },
         }
-      : player.id === 'char_dioscorus_452'
+      : player.id === 'char_florus_452'
       ? {
-          chancellor: { seat: 'chancellor', councilorId: 'char_juvenal_jerusalem_452', taskId: 'domestic_affairs', progress: 0 },
-          marshal: { seat: 'marshal', councilorId: 'char_timothy_ailuros_452', taskId: 'organize_army', progress: 0 },
-          steward: { seat: 'steward', councilorId: 'char_timothy_ailuros_452', taskId: 'collect_taxes', progress: 0 },
-          spymaster: { seat: 'spymaster', councilorId: 'char_juvenal_jerusalem_452', taskId: 'disrupt_schemes', progress: 0 },
-          chaplain: { seat: 'chaplain', councilorId: 'char_timothy_ailuros_452', taskId: 'convert_faith', targetCountyId: 'cyrenaica', progress: 25 },
+          chancellor: { seat: 'chancellor', councilorId: 'char_ardabur_452', taskId: 'domestic_affairs', progress: 0 },
+          marshal: { seat: 'marshal', councilorId: 'char_ardabur_452', taskId: 'organize_army', progress: 0 },
+          steward: { seat: 'steward', councilorId: 'char_theagenes_452', taskId: 'collect_taxes', progress: 0 },
+          spymaster: { seat: 'spymaster', councilorId: 'char_theagenes_452', taskId: 'disrupt_schemes', progress: 0 },
+          chaplain: { seat: 'chaplain', councilorId: 'char_dioscorus_452', taskId: 'religious_relations', progress: 20 },
         }
       : player.id === 'char_yazdegerd_452'
       ? {
@@ -945,7 +963,7 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
       slot: 'book',
       rarity: 'illustrious',
       description: 'Illuminated Miaphysite parchment treasured in the Catechetical School of Alexandria.',
-      ownerId: 'char_dioscorus_452',
+      ownerId: 'char_florus_452',
       modifiers: { learning: 4, diplomacy: 2 },
       monthlyPrestige: 0.6,
       vassalOpinion: 10,
@@ -973,7 +991,7 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
     },
     ally_452_2: {
       id: 'ally_452_2',
-      memberAId: 'char_dioscorus_452',
+      memberAId: 'char_florus_452',
       memberBId: 'char_vardan_452',
       reason: 'Oriental Orthodox Apostolic Solidarity (451–452)',
       formedYear: 451,
@@ -989,7 +1007,7 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
     if (player.id === 'char_marcian_452') armies.army_player.name = 'Exercitus Praesentalis (Constantinople)';
     else if (player.id === 'char_valentinian_452') armies.army_player.name = 'Western Comitatenses of Aetius';
     else if (player.id === 'char_attila_452') armies.army_player.name = 'Great Hunnic Horde';
-    else if (player.id === 'char_dioscorus_452') armies.army_player.name = 'Legions of the Patriarchate of Alexandria';
+    else if (player.id === 'char_florus_452') armies.army_player.name = 'Legions of the Augustal Prefecture of Egypt';
     else if (player.id === 'char_yazdegerd_452') armies.army_player.name = 'Spah of Eranshahr (Sasanians)';
     else if (player.id === 'char_gaiseric_452') armies.army_player.name = 'Vandal Fleet-Host of Carthage';
   }
@@ -1036,7 +1054,7 @@ export function buildEra452State(scenario: BookmarkScenario): GameState {
         title: `452 AD: ${player.titlePrefix} ${player.firstName} of ${player.primaryTitle}`,
         category: 'Late Antiquity Chronicle (452–1453 AD)',
         illustration: scenario.illustration,
-        body: `In April 452 AD, smoke rises over Aquileia as Attila’s horsemen cross the Julian Alps while bishops across Alexandria, Antioch, and Armenia defend the Oriental Orthodox confession after Chalcedon. Ruling as ${player.rank} from ${counties[player.capitalCountyId || 'thracia']?.name}${player.liegeId ? ` under ${characters[player.liegeId]?.titlePrefix} ${characters[player.liegeId]?.firstName}` : ''}, how will your house inaugurate this millennium toward 1453?`,
+        body: `In April 452 AD, smoke rises over Aquileia as Attila’s horsemen cross the Julian Alps. Senatorial prefects hold Rome while Pope Leo I counsels Ravenna, Augustal Prefect Florus governs Egypt and Oriens under Constantinople, and Oriental Orthodox communities from Alexandria to Armenia resist the Chalcedonian decree. Ruling as ${player.rank} from ${counties[player.capitalCountyId || 'thracia']?.name}${player.liegeId ? ` under ${characters[player.liegeId]?.titlePrefix} ${characters[player.liegeId]?.firstName}` : ''}, how will your house inaugurate this millennium toward 1453?`,
         involvedCharacterIds: [player.id],
         options: [
           {

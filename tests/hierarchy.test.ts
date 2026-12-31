@@ -785,6 +785,25 @@ test('Post-Chalcedon 452 AD faith split, Great Schism of 1054 & distinct histori
   assert.equal(web1066.counties['franconia'].deJureEmpireName, 'Holy Roman Empire');
   assert.notEqual(web452.counties['asturias'].name, web1066.counties['asturias'].name);
   assert.notEqual(web452.counties['cologne'].name, web1066.counties['cologne'].name);
+
+  // Secular historical governance in 452 AD: NO bishops/popes/patriarchs holding landed counties
+  const clericTitleRx = /\b(Pope|Pontiff|Patriarch|Archbishop|Bishop)\b/i;
+  for (const cnt of Object.values(web452.counties)) {
+    const holder = web452.characters[cnt.holderId];
+    assert.ok(holder, `County ${cnt.id} must have a valid holder`);
+    assert.equal(
+      clericTitleRx.test(holder.titlePrefix),
+      false,
+      `452 AD county ${cnt.id} must not be ruled by cleric ${holder.titlePrefix} ${holder.firstName}`
+    );
+  }
+  assert.equal(web452.characters['char_pope_leo_452'].rank, 'Baron', 'Pope Leo I must be an unlanded Baron chaplain in 452 AD');
+  assert.equal(web452.characters['char_anatolius_cp_452'].rank, 'Baron', 'Patriarch Anatolius must be an unlanded Baron chaplain in 452 AD');
+  assert.equal(web452.characters['char_florus_452'].liegeId, 'char_marcian_452', 'Augustal Prefect Florus must serve Emperor Marcian');
+  assert.equal(web452.counties['roma'].holderId, 'char_petronius_maximus_452', 'Rome must be held by secular Patrician Petronius Maximus');
+  assert.equal(web452.counties['alexandria'].holderId, 'char_florus_452', 'Alexandria must be held by Augustal Prefect Florus');
+  assert.equal(web452.counties['antioch'].holderId, 'char_ardabur_452', 'Antioch must be held by Magister Militum Flavius Ardabur');
+  assert.equal(web452.counties['flanders'].holderId, 'char_majorian_452', 'Tornacum must be held by Gallo-Roman Comes Julius Majorian in 452 AD');
 });
 
 test('Session-only Encyclopedia on profile menu & CK2 event library integrity', () => {
